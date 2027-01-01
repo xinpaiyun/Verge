@@ -230,7 +230,7 @@ pub async fn start_instance(
 
     let logs = Arc::new(LogBuffer::new(800));
     logs.push(format!(
-        "[localhub] 启动 {}（{}）：{} {}",
+        "[verge] 启动 {}（{}）：{} {}",
         engine.name,
         model.id,
         bin.display(),

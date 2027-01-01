@@ -8,15 +8,15 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 pub fn default_config_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("LOCALHUB_CONFIG_DIR") {
+    if let Ok(dir) = std::env::var("VERGE_CONFIG_DIR") {
         if !dir.trim().is_empty() {
             return PathBuf::from(dir);
         }
     }
-    home_dir().join(".localhub").join("config")
+    home_dir().join(".verge").join("config")
 }
 
-/// 已绑定端口的 LocalHub API 服务。
+/// 已绑定端口的 Verge API 服务。
 pub struct Server {
     pub state: Arc<AppState>,
     pub local_addr: SocketAddr,

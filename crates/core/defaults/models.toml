@@ -1,4 +1,4 @@
-# LocalHub 全局设置与模型清单
+# Verge 全局设置与模型清单
 # 修改后可在控制台点“重载配置”或调用 POST /api/reload 生效
 
 [settings]

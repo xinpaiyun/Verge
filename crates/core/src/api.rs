@@ -52,7 +52,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 async fn health() -> Json<serde_json::Value> {
     Json(json!({
         "status": "ok",
-        "name": "localhub",
+        "name": "verge",
         "version": env!("CARGO_PKG_VERSION")
     }))
 }
@@ -67,7 +67,7 @@ async fn list_models(State(state): State<Arc<AppState>>) -> Json<serde_json::Val
                 "id": m.id,
                 "object": "model",
                 "created": 0,
-                "owned_by": "localhub",
+                "owned_by": "verge",
                 "name": m.name,
                 "capability": m.capability,
                 "engine": m.engine,
@@ -86,7 +86,8 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Valu
     let loading = state.scheduler.loading();
     let uptime = state.started_at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
     Json(json!({
-        "name": "LocalHub",
+        "name": "Verge",
+        "name_zh": "临界",
         "version": env!("CARGO_PKG_VERSION"),
         "api_base": format!("http://127.0.0.1:{}", state.api_port),
         "uptime_secs": uptime,
@@ -222,7 +223,7 @@ fn openai_error(status: StatusCode, message: impl Into<String>, code: &str) -> R
     let body = json!({
         "error": {
             "message": message.into(),
-            "type": "localhub_error",
+            "type": "verge_error",
             "code": code,
         }
     });
@@ -440,7 +441,7 @@ async fn unified_proxy(
         }
     }
     if requested_model.is_none() {
-        requested_model = header_str(&headers, "x-localhub-model")
+        requested_model = header_str(&headers, "x-verge-model")
             .or_else(|| query_param(uri.query(), "model"));
     }
 
@@ -556,7 +557,7 @@ async fn raw_proxy_impl(
         );
     }
     let requested = query_param(uri.query(), "model")
-        .or_else(|| header_str(&headers, "x-localhub-model"));
+        .or_else(|| header_str(&headers, "x-verge-model"));
     let model_id = match requested {
         Some(m) => m,
         None => {

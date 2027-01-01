@@ -1,5 +1,5 @@
 [package]
-name = "localhub-core"
+name = "verge-core"
 version.workspace = true
 edition.workspace = true
 

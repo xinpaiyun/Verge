@@ -92,7 +92,7 @@ function setOnline(online, detail = "") {
   if (dot) dot.classList.toggle("offline", !online);
   const banner = $("banner");
   if (!online) {
-    banner.textContent = detail || "无法连接 LocalHub 服务，请确认守护进程已启动。";
+    banner.textContent = detail || "无法连接 Verge 服务，请确认守护进程已启动。";
     banner.classList.remove("hidden");
   } else {
     banner.classList.add("hidden");
@@ -112,7 +112,7 @@ async function refreshAll() {
     setOnline(true);
     render();
   } catch (err) {
-    setOnline(false, `无法连接 LocalHub 服务（${state.apiBase}）：${err.message}`);
+    setOnline(false, `无法连接 Verge 服务（${state.apiBase}）：${err.message}`);
   }
 }
 

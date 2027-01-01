@@ -1,9 +1,9 @@
-use localhub_core::server::{default_config_dir, Server};
+use verge_core::server::{default_config_dir, Server};
 use std::path::PathBuf;
 
 fn print_help() {
     println!(
-        "localhubd {}\n\nLocalHub 本地模型统一调度守护进程\n\n用法:\n  localhubd [选项]\n\n选项:\n  -c, --config <目录>   配置目录（默认 ~/.localhub/config，可用 LOCALHUB_CONFIG_DIR 覆盖）\n      --host <地址>     监听地址（默认 127.0.0.1）\n  -p, --port <端口>     监听端口（默认取 models.toml 的 settings.api_port，被占用时自动改用空闲端口）\n  -h, --help            显示帮助\n  -V, --version         显示版本\n\n环境变量:\n  LOCALHUB_CONFIG_DIR   配置目录\n  RUST_LOG              日志级别（默认 info）",
+        "verged {}\n\nVerge（临界）本地模型统一调度守护进程\n\n用法:\n  verged [选项]\n\n选项:\n  -c, --config <目录>   配置目录（默认 ~/.verge/config，可用 VERGE_CONFIG_DIR 覆盖）\n      --host <地址>     监听地址（默认 127.0.0.1）\n  -p, --port <端口>     监听端口（默认取 models.toml 的 settings.api_port，被占用时自动改用空闲端口）\n  -h, --help            显示帮助\n  -V, --version         显示版本\n\n环境变量:\n  VERGE_CONFIG_DIR      配置目录\n  RUST_LOG              日志级别（默认 info）",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -35,7 +35,7 @@ fn main() {
                 return;
             }
             "--version" | "-V" => {
-                println!("localhubd {}", env!("CARGO_PKG_VERSION"));
+                println!("verged {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
             other => {
@@ -63,7 +63,7 @@ fn main() {
     rt.block_on(async move {
         let dir = config_dir.unwrap_or_else(default_config_dir);
         let port = port.unwrap_or_else(|| {
-            localhub_core::config::load_catalog(&dir)
+            verge_core::config::load_catalog(&dir)
                 .map(|c| c.settings.api_port)
                 .unwrap_or(11435)
         });
@@ -76,7 +76,7 @@ fn main() {
         };
         let base = server.base_url();
         let scheduler = server.state.scheduler.clone();
-        tracing::info!("LocalHub API: {base}");
+        tracing::info!("Verge API: {base}");
         tracing::info!("OpenAI 兼容入口: {base}/v1");
         tracing::info!("配置目录: {}", dir.display());
 

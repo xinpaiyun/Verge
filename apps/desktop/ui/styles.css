@@ -84,6 +84,14 @@ body {
   letter-spacing: 0.2px;
 }
 
+.brand-text h1 .cn {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-left: 4px;
+  letter-spacing: 1px;
+}
+
 .brand-text p {
   margin: 0;
   font-size: 12px;

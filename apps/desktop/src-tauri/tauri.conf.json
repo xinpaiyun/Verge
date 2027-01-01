@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "LocalHub",
+  "productName": "Verge",
   "version": "0.1.0",
-  "identifier": "com.localhub.desktop",
+  "identifier": "com.verge.desktop",
   "build": {
     "frontendDist": "../ui"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "LocalHub 本地模型控制台",
+        "title": "Verge 临界 · 本地模型控制台",
         "width": 1280,
         "height": 860,
         "minWidth": 980,

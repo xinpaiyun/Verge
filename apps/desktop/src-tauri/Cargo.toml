@@ -1,17 +1,17 @@
 [package]
-name = "localhub-desktop"
+name = "verge-desktop"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "localhub-desktop"
+name = "verge-desktop"
 path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-localhub-core = { path = "../../../crates/core" }
+verge-core = { path = "../../../crates/core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tauri = { version = "2", features = [] }

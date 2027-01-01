@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use localhub_core::server::{default_config_dir, Server};
+use verge_core::server::{default_config_dir, Server};
 use std::sync::mpsc;
 use tauri::State;
 
@@ -23,7 +23,7 @@ fn main() {
     let (base_tx, base_rx) = mpsc::channel::<Result<String, String>>();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
-    // 内嵌的 LocalHub API 服务跑在独立线程的 tokio 运行时里
+    // 内嵌的 Verge API 服务跑在独立线程的 tokio 运行时里
     let server_thread = std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
             Ok(rt) => rt,
@@ -34,7 +34,7 @@ fn main() {
         };
         rt.block_on(async move {
             let dir = default_config_dir();
-            let port = localhub_core::config::load_catalog(&dir)
+            let port = verge_core::config::load_catalog(&dir)
                 .map(|c| c.settings.api_port)
                 .unwrap_or(11435);
             let server = match Server::bind(Some(dir), "127.0.0.1", port).await {
@@ -58,7 +58,7 @@ fn main() {
     let base = match base_rx.recv() {
         Ok(Ok(base)) => base,
         Ok(Err(e)) => {
-            eprintln!("LocalHub 服务启动失败：{e}");
+            eprintln!("Verge 服务启动失败：{e}");
             String::new()
         }
         Err(_) => String::new(),
