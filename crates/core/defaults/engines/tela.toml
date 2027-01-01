@@ -1,0 +1,12 @@
+# Tela：图像 / 视频生成引擎（参考模板，请把 command / args 改成实际启动方式）
+id = "tela"
+name = "Tela"
+description = "图像 / 视频生成引擎（参考模板，请按实际 CLI 调整）"
+capabilities = ["image", "video"]
+protocol = "custom"
+command = "tela"
+args = ["serve", "--host", "{host}", "--port", "{port}"]
+health_path = "/health"
+ready_timeout_secs = 180
+idle_timeout_secs = 300
+shared = true

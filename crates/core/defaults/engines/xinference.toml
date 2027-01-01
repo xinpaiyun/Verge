@@ -1,0 +1,14 @@
+# Xinference：多模型服务（文本 / 向量 / 重排 / 图像 / 音频）
+# 属于 shared 引擎，模型通过 engine_model 指定 Xinference 内部模型 UID
+id = "xinference"
+name = "Xinference"
+description = "多模型推理平台，请求里的 model 会按模型配置的 engine_model 改写"
+capabilities = ["text", "embedding", "rerank", "image", "audio"]
+protocol = "openai"
+command = "xinference-local"
+args = ["--host", "{host}", "--port", "{port}"]
+health_path = "/v1/models"
+ready_timeout_secs = 120
+idle_timeout_secs = 300
+shared = true
+docs_url = "https://github.com/xorbitsai/inference"

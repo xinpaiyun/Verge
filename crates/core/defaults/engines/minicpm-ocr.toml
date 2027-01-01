@@ -1,0 +1,13 @@
+# MiniCPM-OCR 1.0：OCR 与文档解析（参考模板，请把 command / args 改成实际启动方式）
+# 如果是 GGUF 版本，也可以直接用 llama.cpp 引擎加载对应模型
+id = "minicpm-ocr"
+name = "MiniCPM-OCR"
+description = "MiniCPM-OCR 1.0 文档解析引擎（参考模板，请按实际 CLI 调整）"
+capabilities = ["ocr"]
+protocol = "openai"
+command = "minicpm-ocr-server"
+args = ["--model", "{model_path}", "--host", "{host}", "--port", "{port}"]
+health_path = "/health"
+ready_timeout_secs = 180
+idle_timeout_secs = 180
+shared = true

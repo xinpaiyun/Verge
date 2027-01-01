@@ -1,0 +1,418 @@
+const CAP_LABELS = {
+  text: "文本",
+  image: "图像",
+  video: "视频",
+  audio: "音频",
+  embedding: "向量检索",
+  rerank: "重排",
+  spatial: "3D / 空间",
+  ocr: "OCR / 文档",
+};
+
+const state = {
+  apiBase: "",
+  status: null,
+  models: [],
+  engines: [],
+  filter: "all",
+  tab: "models",
+  busy: {},
+  online: true,
+  logsText: "",
+  toastTimer: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatDuration(secs) {
+  const s = Math.max(0, Math.floor(Number(secs) || 0));
+  if (s < 60) return `${s} 秒`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} 分 ${s % 60} 秒`;
+  const h = Math.floor(m / 60);
+  return `${h} 小时 ${m % 60} 分`;
+}
+
+function toast(message, kind = "") {
+  const el = $("toast");
+  el.textContent = message;
+  el.className = `toast ${kind}`.trim();
+  el.classList.remove("hidden");
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => el.classList.add("hidden"), 4200);
+}
+
+async function resolveApiBase() {
+  const params = new URLSearchParams(location.search);
+  const fromQuery = params.get("api");
+  if (fromQuery) return fromQuery.replace(/\/+$/, "");
+  try {
+    const tauri = window.__TAURI__;
+    if (tauri && tauri.core && typeof tauri.core.invoke === "function") {
+      const base = await tauri.core.invoke("api_base");
+      if (base) return base.replace(/\/+$/, "");
+    }
+  } catch (_) {
+    // 非 Tauri 环境，走默认地址
+  }
+  return "http://127.0.0.1:11435";
+}
+
+async function api(path, options = {}) {
+  const resp = await fetch(`${state.apiBase}${path}`, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const text = await resp.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch (_) {
+    data = null;
+  }
+  if (!resp.ok) {
+    const msg = (data && (data.error || data.message)) || text || `请求失败（${resp.status}）`;
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return data;
+}
+
+function setOnline(online, detail = "") {
+  state.online = online;
+  const dot = document.querySelector(".api-dot");
+  if (dot) dot.classList.toggle("offline", !online);
+  const banner = $("banner");
+  if (!online) {
+    banner.textContent = detail || "无法连接 LocalHub 服务，请确认守护进程已启动。";
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+async function refreshAll() {
+  try {
+    const [status, models, engines] = await Promise.all([
+      api("/api/status"),
+      api("/api/models"),
+      api("/api/engines"),
+    ]);
+    state.status = status;
+    state.models = models.models || [];
+    state.engines = engines.engines || [];
+    setOnline(true);
+    render();
+  } catch (err) {
+    setOnline(false, `无法连接 LocalHub 服务（${state.apiBase}）：${err.message}`);
+  }
+}
+
+async function refreshLogs() {
+  if (state.tab !== "logs") return;
+  try {
+    const data = await api("/api/logs");
+    const lines = data.lines || [];
+    const modelId = data.model_id;
+    const label = $("logs-model");
+    if (modelId) {
+      const model = state.models.find((m) => m.id === modelId);
+      label.textContent = `当前引擎日志 · ${model ? model.name : modelId}`;
+    } else {
+      label.textContent = "当前引擎日志";
+    }
+    const text = lines.length ? lines.join("\n") : "暂无日志";
+    if (text !== state.logsText) {
+      state.logsText = text;
+      const view = $("logs-view");
+      const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+      view.textContent = text;
+      if (atBottom) view.scrollTop = view.scrollHeight;
+    }
+  } catch (err) {
+    // 日志失败不覆盖主错误提示
+  }
+}
+
+function render() {
+  const status = state.status || {};
+  $("api-base").textContent = state.apiBase;
+
+  renderHero(status);
+  renderModels();
+  renderEngines();
+}
+
+function renderHero(status) {
+  const badge = $("status-badge");
+  const body = $("running-body");
+  const running = status.running;
+  const loading = status.loading;
+
+  if (loading) {
+    const model = state.models.find((m) => m.id === loading);
+    badge.textContent = "加载中";
+    badge.className = "badge loading";
+    body.innerHTML = `
+      <div class="loading-box">
+        <span class="spinner"></span>
+        <div>
+          <div>正在加载 <strong>${escapeHtml(model ? model.name : loading)}</strong></div>
+          <div style="color: var(--text-dim); font-size: 12px; margin-top: 2px;">正在释放旧引擎并启动新引擎，首次加载需要等待模型载入显存</div>
+        </div>
+      </div>`;
+  } else if (running) {
+    badge.textContent = "运行中";
+    badge.className = "badge running";
+    body.innerHTML = `
+      <div class="running-title">
+        <span class="running-name">${escapeHtml(running.model_name)}</span>
+        <span class="running-id">${escapeHtml(running.model_id)}</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-pill">引擎 <b>${escapeHtml(running.engine_name)}</b></span>
+        <span class="meta-pill">端口 <b>${running.port}</b></span>
+        <span class="meta-pill">显存 <b>${running.vram_mb ? running.vram_mb + " MB" : "未知"}</b></span>
+        <span class="meta-pill">已运行 <b>${formatDuration(running.uptime_secs)}</b></span>
+        <span class="meta-pill">空闲 <b>${formatDuration(running.idle_secs)} / ${formatDuration(running.idle_timeout_secs)}</b></span>
+        <span class="meta-pill">PID <b>${running.pid}</b></span>
+      </div>
+      <div class="running-actions">
+        <button class="btn danger small" data-action="unload" data-model="${escapeHtml(running.model_id)}">释放 GPU</button>
+        <button class="btn ghost small" data-action="show-logs">查看日志</button>
+      </div>`;
+  } else {
+    badge.textContent = "空闲";
+    badge.className = "badge";
+    body.innerHTML = `
+      <div class="running-empty">
+        <strong>GPU 空闲</strong>
+        收到推理请求时会自动切换并加载对应模型的引擎，空闲超时后自动释放。
+      </div>`;
+  }
+
+  $("stat-vram").textContent = status.vram_budget_mb
+    ? `${status.vram_budget_mb} MB`
+    : "不限制";
+  $("stat-idle").textContent = formatDuration(status.idle_timeout_secs || 0);
+  $("stat-count").textContent = `${status.model_count ?? state.models.length} / ${status.engine_count ?? state.engines.length}`;
+  $("stat-config").textContent = `配置目录 ${status.config_dir || "—"}`;
+}
+
+function renderChips() {
+  const counts = {};
+  for (const m of state.models) {
+    counts[m.capability] = (counts[m.capability] || 0) + 1;
+  }
+  const caps = Object.keys(CAP_LABELS).filter((c) => counts[c]);
+  const chips = [
+    `<button class="chip ${state.filter === "all" ? "active" : ""}" data-filter="all">全部<span class="n">${state.models.length}</span></button>`,
+    ...caps.map(
+      (c) =>
+        `<button class="chip ${state.filter === c ? "active" : ""}" data-filter="${c}">${CAP_LABELS[c]}<span class="n">${counts[c]}</span></button>`,
+    ),
+  ];
+  $("cap-chips").innerHTML = chips.join("");
+}
+
+function modelCard(m) {
+  const busy = state.busy[m.id];
+  const isRunning = m.running;
+  const isLoading = m.loading;
+  const canLoad = m.enabled && m.engine_available && m.file_ready && !isRunning && !isLoading && !busy;
+  let hint = "";
+  if (!m.enabled) hint = "已在配置中禁用";
+  else if (!m.engine_available) hint = "引擎未安装，请检查 command";
+  else if (!m.file_ready) hint = "模型文件不存在";
+  else if (isLoading) hint = "正在加载…";
+  else if (isRunning) hint = "正在占用 GPU";
+  else if (m.shared) hint = "与其他模型共用引擎进程";
+
+  const dotClass = isLoading ? "loading" : isRunning ? "running" : !m.enabled || !m.engine_available || !m.file_ready ? "error" : "";
+  const cls = ["item", isRunning ? "running" : "", isLoading ? "loading" : "", m.enabled ? "" : "disabled"].join(" ").trim();
+
+  const tags = [
+    `<span class="tag">${escapeHtml(m.engine_name)}</span>`,
+    m.vram_mb ? `<span class="tag">${m.vram_mb} MB</span>` : "",
+    m.engine_available
+      ? `<span class="tag ok">引擎可用</span>`
+      : `<span class="tag err">引擎未安装</span>`,
+    m.file_ready
+      ? `<span class="tag ok">文件就绪</span>`
+      : `<span class="tag warn">缺少模型文件</span>`,
+    m.enabled ? "" : `<span class="tag">已禁用</span>`,
+  ].join("");
+
+  const actions = isRunning
+    ? `<button class="btn danger small" data-action="unload" data-model="${escapeHtml(m.id)}" ${busy ? "disabled" : ""}>卸载</button>`
+    : `<button class="btn primary small" data-action="load" data-model="${escapeHtml(m.id)}" ${canLoad ? "" : "disabled"}>${isLoading ? "加载中…" : "加载"}</button>`;
+
+  return `
+    <div class="${cls}">
+      <div class="item-head">
+        <div class="item-title">
+          <span class="dot ${dotClass}"></span>
+          <div style="min-width: 0;">
+            <div class="item-name" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</div>
+            <div class="item-id">${escapeHtml(m.id)}</div>
+          </div>
+        </div>
+        <span class="cap-tag cap-${escapeHtml(m.capability)}">${escapeHtml(CAP_LABELS[m.capability] || m.capability)}</span>
+      </div>
+      <div class="item-desc">${escapeHtml(m.description || "")}</div>
+      <div class="item-meta">${tags}</div>
+      <div class="item-foot">
+        <span class="hint" title="${escapeHtml(hint)}">${escapeHtml(hint)}</span>
+        <div class="actions">${actions}</div>
+      </div>
+    </div>`;
+}
+
+function renderModels() {
+  renderChips();
+  $("count-models").textContent = state.models.length;
+  const list = state.models.filter((m) => state.filter === "all" || m.capability === state.filter);
+  $("models-grid").innerHTML = list.length
+    ? list.map(modelCard).join("")
+    : `<div class="empty">没有符合条件的模型</div>`;
+}
+
+function engineCard(e) {
+  const caps = (e.capabilities || [])
+    .map((c) => `<span class="cap-tag cap-${escapeHtml(c)}">${escapeHtml(CAP_LABELS[c] || c)}</span>`)
+    .join("");
+  const cls = ["item", e.running ? "running" : "", e.available ? "" : "disabled"].join(" ").trim();
+  const dotClass = e.running ? "running" : e.available ? "" : "error";
+  const action = e.running
+    ? `<button class="btn danger small" data-action="stop-engine" data-engine="${escapeHtml(e.id)}">停止引擎</button>`
+    : "";
+  return `
+    <div class="${cls}">
+      <div class="item-head">
+        <div class="item-title">
+          <span class="dot ${dotClass}"></span>
+          <div style="min-width: 0;">
+            <div class="item-name" title="${escapeHtml(e.name)}">${escapeHtml(e.name)}</div>
+            <div class="item-id">${escapeHtml(e.id)}</div>
+          </div>
+        </div>
+        <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">${caps}</div>
+      </div>
+      <div class="item-desc">${escapeHtml(e.description || "")}</div>
+      <div class="item-meta">
+        <span class="tag">命令 ${escapeHtml(e.command)}</span>
+        ${e.available ? `<span class="tag ok">已安装</span>` : `<span class="tag err">未找到可执行文件</span>`}
+        ${e.shared ? `<span class="tag">共享进程</span>` : `<span class="tag">每模型一进程</span>`}
+        <span class="tag">协议 ${escapeHtml(e.protocol)}</span>
+        ${e.running ? `<span class="tag ok">运行中</span>` : ""}
+      </div>
+      <div class="item-foot">
+        <span class="hint" title="${escapeHtml(e.resolved_command || e.command)}">${escapeHtml(e.resolved_command || e.command)}</span>
+        <div class="actions">${action}</div>
+      </div>
+    </div>`;
+}
+
+function renderEngines() {
+  $("count-engines").textContent = state.engines.length;
+  $("engines-grid").innerHTML = state.engines.length
+    ? state.engines.map(engineCard).join("")
+    : `<div class="empty">暂无引擎配置</div>`;
+}
+
+async function runAction(btn) {
+  const action = btn.dataset.action;
+  if (action === "show-logs") {
+    switchTab("logs");
+    return;
+  }
+  if (action === "load" || action === "unload") {
+    const id = btn.dataset.model;
+    state.busy[id] = action;
+    render();
+    try {
+      const data = await api(`/api/models/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+      if (action === "load") toast("模型加载完成", "success");
+      else toast(data && data.stopped ? "已释放 GPU" : "该模型当前未运行", "success");
+    } catch (err) {
+      toast(`${action === "load" ? "加载" : "卸载"}失败：${err.message}`, "error");
+    } finally {
+      delete state.busy[id];
+      await refreshAll();
+    }
+    return;
+  }
+  if (action === "stop-engine") {
+    const id = btn.dataset.engine;
+    btn.disabled = true;
+    try {
+      const data = await api(`/api/engines/${encodeURIComponent(id)}/stop`, { method: "POST" });
+      toast(data && data.stopped ? "引擎已停止" : "该引擎当前未运行", "success");
+    } catch (err) {
+      toast(`停止失败：${err.message}`, "error");
+    } finally {
+      await refreshAll();
+    }
+  }
+}
+
+function switchTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll(".tab").forEach((el) => el.classList.toggle("active", el.dataset.tab === tab));
+  document.querySelectorAll(".panel").forEach((el) => el.classList.toggle("hidden", el.id !== `panel-${tab}`));
+  if (tab === "logs") refreshLogs();
+}
+
+function bindEvents() {
+  $("tabs").addEventListener("click", (ev) => {
+    const tab = ev.target.closest(".tab");
+    if (tab) switchTab(tab.dataset.tab);
+  });
+  $("cap-chips").addEventListener("click", (ev) => {
+    const chip = ev.target.closest(".chip");
+    if (!chip) return;
+    state.filter = chip.dataset.filter;
+    renderModels();
+  });
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-action]");
+    if (btn) runAction(btn);
+  });
+  $("btn-reload").addEventListener("click", async () => {
+    try {
+      await api("/api/reload", { method: "POST" });
+      toast("配置已重载", "success");
+      await refreshAll();
+    } catch (err) {
+      toast(`重载失败：${err.message}`, "error");
+    }
+  });
+  $("btn-logs-refresh").addEventListener("click", refreshLogs);
+  $("api-chip").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(state.apiBase);
+      toast("已复制统一 API 地址", "success");
+    } catch (_) {
+      toast(state.apiBase);
+    }
+  });
+}
+
+async function boot() {
+  state.apiBase = await resolveApiBase();
+  $("api-base").textContent = state.apiBase;
+  bindEvents();
+  await refreshAll();
+  setInterval(refreshAll, 2000);
+  setInterval(refreshLogs, 2000);
+}
+
+boot();

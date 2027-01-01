@@ -1,0 +1,13 @@
+# Surya：OCR 与文档解析（模板，请按实际安装方式调整 command / args）
+id = "surya"
+name = "Surya"
+description = "OCR 与版面分析（参考模板，command / args 按实际部署调整）"
+capabilities = ["ocr"]
+protocol = "openai"
+command = "surya-server"
+args = ["--host", "{host}", "--port", "{port}"]
+health_path = "/health"
+ready_timeout_secs = 120
+idle_timeout_secs = 180
+shared = true
+docs_url = "https://github.com/datalab-to/surya"

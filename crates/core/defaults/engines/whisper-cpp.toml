@@ -1,0 +1,12 @@
+# whisper.cpp：whisper-server 提供 OpenAI 兼容的 /v1/audio/transcriptions
+id = "whisper-cpp"
+name = "whisper.cpp"
+description = "Whisper 语音转写引擎（whisper-server）"
+capabilities = ["audio"]
+protocol = "openai"
+command = "whisper-server"
+args = ["-m", "{model_path}", "--host", "{host}", "--port", "{port}"]
+health_path = "/health"
+ready_timeout_secs = 90
+idle_timeout_secs = 120
+docs_url = "https://github.com/ggml-org/whisper.cpp"

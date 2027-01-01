@@ -1,0 +1,12 @@
+# kimodo.cpp：3D / 动作生成（参考模板，请把 command / args 改成实际启动方式）
+id = "kimodo-cpp"
+name = "kimodo.cpp"
+description = "3D / 空间理解引擎（参考模板，请按实际 CLI 调整）"
+capabilities = ["spatial"]
+protocol = "custom"
+command = "kimodo-server"
+args = ["--model", "{model_path}", "--host", "{host}", "--port", "{port}"]
+health_path = "/health"
+ready_timeout_secs = 180
+idle_timeout_secs = 180
+shared = true

@@ -1,0 +1,12 @@
+# depth-anything.cpp：深度估计（参考模板，请把 command / args 改成实际启动方式）
+id = "depth-anything-cpp"
+name = "depth-anything.cpp"
+description = "深度估计与空间理解引擎（参考模板，请按实际 CLI 调整）"
+capabilities = ["spatial"]
+protocol = "custom"
+command = "depth-anything-server"
+args = ["--model", "{model_path}", "--host", "{host}", "--port", "{port}"]
+health_path = "/health"
+ready_timeout_secs = 120
+idle_timeout_secs = 120
+shared = true

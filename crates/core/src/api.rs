@@ -1,0 +1,617 @@
+use crate::config::{engine_available, find_command, model_file_ready};
+use crate::scheduler::{Lease, Scheduler, SchedulerError};
+use crate::types::{Capability, EngineSpec, ModelSpec};
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post};
+use axum::{Json, Router};
+use bytes::Bytes;
+use futures_util::Stream;
+use serde::Serialize;
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll};
+use std::time::SystemTime;
+use tower_http::cors::{Any, CorsLayer};
+
+pub struct AppState {
+    pub scheduler: Arc<Scheduler>,
+    pub config_dir: PathBuf,
+    pub started_at: SystemTime,
+    pub api_port: u16,
+    pub client: reqwest::Client,
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/models", get(list_models))
+        .route("/api/status", get(api_status))
+        .route("/api/models", get(api_models))
+        .route("/api/engines", get(api_engines))
+        .route("/api/models/{id}/load", post(load_model))
+        .route("/api/models/{id}/unload", post(unload_model))
+        .route("/api/engines/{id}/stop", post(stop_engine))
+        .route("/api/logs", get(api_logs))
+        .route("/api/reload", post(reload_config))
+        .route("/proxy/{engine_id}", any(raw_proxy_root))
+        .route("/proxy/{engine_id}/{*path}", any(raw_proxy))
+        .route("/v1/{*path}", any(unified_proxy))
+        .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "ok",
+        "name": "localhub",
+        "version": env!("CARGO_PKG_VERSION")
+    }))
+}
+
+async fn list_models(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let catalog = state.scheduler.catalog().await;
+    let data: Vec<serde_json::Value> = catalog
+        .models
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "object": "model",
+                "created": 0,
+                "owned_by": "localhub",
+                "name": m.name,
+                "capability": m.capability,
+                "engine": m.engine,
+                "vram_mb": m.vram_mb,
+                "available": model_file_ready(m),
+                "enabled": m.enabled,
+            })
+        })
+        .collect();
+    Json(json!({ "object": "list", "data": data }))
+}
+
+async fn api_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let catalog = state.scheduler.catalog().await;
+    let running = state.scheduler.running_info().await;
+    let loading = state.scheduler.loading();
+    let uptime = state.started_at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+    Json(json!({
+        "name": "LocalHub",
+        "version": env!("CARGO_PKG_VERSION"),
+        "api_base": format!("http://127.0.0.1:{}", state.api_port),
+        "uptime_secs": uptime,
+        "running": running,
+        "loading": loading,
+        "vram_budget_mb": catalog.settings.vram_budget_mb,
+        "idle_timeout_secs": catalog.settings.idle_timeout_secs,
+        "acquire_timeout_secs": catalog.settings.acquire_timeout_secs,
+        "model_count": catalog.models.len(),
+        "engine_count": catalog.engines.len(),
+        "config_dir": state.config_dir.display().to_string(),
+    }))
+}
+
+#[derive(Serialize)]
+struct ModelView<'a> {
+    #[serde(flatten)]
+    spec: &'a ModelSpec,
+    engine_name: String,
+    engine_available: bool,
+    file_ready: bool,
+    running: bool,
+    loading: bool,
+}
+
+async fn api_models(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let catalog = state.scheduler.catalog().await;
+    let running = state.scheduler.running_info().await;
+    let loading = state.scheduler.loading();
+    let models: Vec<ModelView> = catalog
+        .models
+        .iter()
+        .map(|m| {
+            let engine = catalog.engine(&m.engine);
+            let key = engine
+                .map(|e| crate::config::Catalog::instance_key(m, e))
+                .unwrap_or_else(|| format!("model:{}", m.id));
+            ModelView {
+                spec: m,
+                engine_name: engine.map(|e| e.name.clone()).unwrap_or_else(|| m.engine.clone()),
+                engine_available: engine.map(engine_available).unwrap_or(false),
+                file_ready: model_file_ready(m),
+                running: running.as_ref().map(|r| r.key == key).unwrap_or(false),
+                loading: loading.as_deref() == Some(m.id.as_str()),
+            }
+        })
+        .collect();
+    Json(json!({ "models": models }))
+}
+
+#[derive(Serialize)]
+struct EngineView<'a> {
+    #[serde(flatten)]
+    spec: &'a EngineSpec,
+    available: bool,
+    resolved_command: Option<String>,
+    running: bool,
+}
+
+async fn api_engines(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let catalog = state.scheduler.catalog().await;
+    let running = state.scheduler.running_info().await;
+    let engines: Vec<EngineView> = catalog
+        .engines
+        .iter()
+        .map(|e| EngineView {
+            spec: e,
+            available: engine_available(e),
+            resolved_command: find_command(&e.command).map(|p| p.display().to_string()),
+            running: running.as_ref().map(|r| r.engine_id == e.id).unwrap_or(false),
+        })
+        .collect();
+    Json(json!({ "engines": engines }))
+}
+
+async fn load_model(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    match state.scheduler.load(&id).await {
+        Ok(info) => Json(json!({ "ok": true, "running": info })).into_response(),
+        Err(err) => admin_error(err),
+    }
+}
+
+async fn unload_model(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    match state.scheduler.unload_model(&id).await {
+        Ok(stopped) => Json(json!({ "ok": true, "stopped": stopped })).into_response(),
+        Err(err) => admin_error(err),
+    }
+}
+
+async fn stop_engine(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let stopped = state.scheduler.stop_engine(&id).await;
+    Json(json!({ "ok": true, "stopped": stopped })).into_response()
+}
+
+async fn api_logs(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let (model_id, lines) = state.scheduler.logs().await;
+    Json(json!({ "model_id": model_id, "lines": lines }))
+}
+
+async fn reload_config(State(state): State<Arc<AppState>>) -> Response {
+    match state.scheduler.reload().await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": format!("{err:#}"), "code": "reload_failed" })),
+        )
+            .into_response(),
+    }
+}
+
+fn sched_status(err: &SchedulerError) -> (StatusCode, &'static str) {
+    match err {
+        SchedulerError::ModelNotFound(_) => (StatusCode::NOT_FOUND, "model_not_found"),
+        SchedulerError::EngineNotFound(_) => (StatusCode::BAD_REQUEST, "engine_not_found"),
+        SchedulerError::NotAvailable(_) => (StatusCode::BAD_REQUEST, "model_unavailable"),
+        SchedulerError::BudgetExceeded(_) => (StatusCode::CONFLICT, "vram_budget_exceeded"),
+        SchedulerError::StartFailed(_) => (StatusCode::BAD_GATEWAY, "engine_start_failed"),
+        SchedulerError::Busy(_) => (StatusCode::SERVICE_UNAVAILABLE, "engine_busy"),
+        SchedulerError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
+    }
+}
+
+fn admin_error(err: SchedulerError) -> Response {
+    let (status, code) = sched_status(&err);
+    (
+        status,
+        Json(json!({ "ok": false, "error": err.to_string(), "code": code })),
+    )
+        .into_response()
+}
+
+fn openai_error(status: StatusCode, message: impl Into<String>, code: &str) -> Response {
+    let body = json!({
+        "error": {
+            "message": message.into(),
+            "type": "localhub_error",
+            "code": code,
+        }
+    });
+    (status, Json(body)).into_response()
+}
+
+fn sched_error_openai(err: SchedulerError) -> Response {
+    let (status, code) = sched_status(&err);
+    openai_error(status, err.to_string(), code)
+}
+
+fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = &input[i + 1..i + 3];
+                match u8::from_str_radix(hex, 16) {
+                    Ok(v) => {
+                        out.push(v);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_param(query: Option<&str>, key: &str) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
+            let decoded = percent_decode(v);
+            if !decoded.trim().is_empty() {
+                return Some(decoded.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn strip_query_param(query: &str, key: &str) -> String {
+    query
+        .split('&')
+        .filter(|pair| {
+            let k = pair.split_once('=').map(|(k, _)| k).unwrap_or(pair);
+            k != key
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn capability_for_path(path: &str) -> Option<Capability> {
+    if path.contains("embedding") {
+        Some(Capability::Embedding)
+    } else if path.contains("rerank") {
+        Some(Capability::Rerank)
+    } else if path.starts_with("audio") {
+        Some(Capability::Audio)
+    } else if path.starts_with("images") || path.starts_with("image") {
+        Some(Capability::Image)
+    } else if path.starts_with("video") {
+        Some(Capability::Video)
+    } else if path.contains("ocr") {
+        Some(Capability::Ocr)
+    } else if path.contains("spatial") || path.contains("3d") {
+        Some(Capability::Spatial)
+    } else if path.contains("chat") || path.contains("completion") {
+        Some(Capability::Text)
+    } else {
+        None
+    }
+}
+
+pin_project_lite::pin_project! {
+    struct GuardedStream<S> {
+        #[pin]
+        inner: S,
+        // 只要响应体还在流式传输，就一直持有 GPU 租约
+        _lease: Lease,
+    }
+}
+
+impl<S: Stream> Stream for GuardedStream<S> {
+    type Item = S::Item;
+
+    fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        self.project().inner.poll_next(cx)
+    }
+}
+
+async fn forward(
+    state: &Arc<AppState>,
+    lease: Lease,
+    method: Method,
+    path_and_query: String,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let url = format!("{}{}", lease.base_url.trim_end_matches('/'), path_and_query);
+    let mut filtered = HeaderMap::new();
+    for (k, v) in headers.iter() {
+        let name = k.as_str().to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "host"
+                | "content-length"
+                | "connection"
+                | "accept-encoding"
+                | "transfer-encoding"
+                | "keep-alive"
+                | "upgrade"
+                | "proxy-connection"
+                | "te"
+        ) {
+            continue;
+        }
+        filtered.insert(k.clone(), v.clone());
+    }
+    let mut req = state.client.request(method, &url).headers(filtered);
+    if !body.is_empty() {
+        req = req.body(body);
+    }
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let status = if e.is_timeout() {
+                StatusCode::GATEWAY_TIMEOUT
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            return openai_error(status, format!("引擎请求失败：{e}"), "engine_unreachable");
+        }
+    };
+    let status = resp.status();
+    let mut out_headers = HeaderMap::new();
+    for (k, v) in resp.headers().iter() {
+        let name = k.as_str().to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "connection"
+                | "keep-alive"
+                | "transfer-encoding"
+                | "content-length"
+                | "content-encoding"
+                | "upgrade"
+                | "trailer"
+        ) {
+            continue;
+        }
+        out_headers.insert(k.clone(), v.clone());
+    }
+    let stream = GuardedStream {
+        inner: resp.bytes_stream(),
+        _lease: lease,
+    };
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = status;
+    *response.headers_mut() = out_headers;
+    response
+}
+
+/// OpenAI 兼容的统一入口：/v1/chat/completions、/v1/embeddings、/v1/audio/... 等全部经此转发。
+async fn unified_proxy(
+    State(state): State<Arc<AppState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path().to_string();
+    let path_rest = path.trim_start_matches("/v1/").to_string();
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let looks_json = content_type.contains("application/json")
+        || body.first().map(|b| *b == b'{').unwrap_or(false);
+
+    let mut json_body: Option<serde_json::Value> = None;
+    let mut requested_model: Option<String> = None;
+    if looks_json && !body.is_empty() {
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
+            requested_model = v
+                .get("model")
+                .and_then(|m| m.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            json_body = Some(v);
+        }
+    }
+    if requested_model.is_none() {
+        requested_model = header_str(&headers, "x-localhub-model")
+            .or_else(|| query_param(uri.query(), "model"));
+    }
+
+    let catalog = state.scheduler.catalog().await;
+    let model_id = match requested_model {
+        Some(m) => m,
+        None => {
+            let cap = capability_for_path(&path_rest);
+            let running = state.scheduler.running_info().await;
+            let candidate = running
+                .as_ref()
+                .and_then(|r| {
+                    let m = catalog.model(&r.model_id)?;
+                    match cap {
+                        Some(c) if m.capability != c => None,
+                        _ => Some(m.id.clone()),
+                    }
+                })
+                .or_else(|| {
+                    catalog
+                        .models
+                        .iter()
+                        .find(|m| {
+                            m.enabled
+                                && match cap {
+                                    Some(c) => m.capability == c,
+                                    None => true,
+                                }
+                        })
+                        .map(|m| m.id.clone())
+                });
+            match candidate {
+                Some(id) => id,
+                None => {
+                    return openai_error(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "请求未指定 model，且没有可用的{}模型",
+                            cap.map(|c| c.label()).unwrap_or("")
+                        ),
+                        "model_required",
+                    )
+                }
+            }
+        }
+    };
+
+    let lease = match state.scheduler.acquire(&model_id).await {
+        Ok(l) => l,
+        Err(e) => return sched_error_openai(e),
+    };
+
+    // 部分引擎（如 Xinference）需要把请求里的 model 改成引擎内部的模型名
+    let out_body = if let Some(engine_model) = &lease.engine_model {
+        if let Some(mut v) = json_body {
+            if v.get("model").map(|x| x.is_string()).unwrap_or(false) {
+                v["model"] = serde_json::Value::String(engine_model.clone());
+            }
+            Bytes::from(serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec()))
+        } else {
+            body
+        }
+    } else {
+        body
+    };
+
+    let path_and_query = match uri.query() {
+        Some(q) if !q.is_empty() => format!("{path}?{q}"),
+        _ => path,
+    };
+    forward(&state, lease, method, path_and_query, headers, out_body).await
+}
+
+async fn raw_proxy_root(
+    State(state): State<Arc<AppState>>,
+    Path(engine_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    raw_proxy_impl(state, engine_id, String::new(), method, uri, headers, body).await
+}
+
+async fn raw_proxy(
+    State(state): State<Arc<AppState>>,
+    Path((engine_id, path)): Path<(String, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    raw_proxy_impl(state, engine_id, path, method, uri, headers, body).await
+}
+
+/// 引擎原生 API 透传：/proxy/{engine_id}/{*path}?model=xxx
+/// 适用于 ComfyUI（/prompt、/view、/ws）、Forge（/sdapi/v1/...）等非 OpenAI 协议引擎。
+async fn raw_proxy_impl(
+    state: Arc<AppState>,
+    engine_id: String,
+    path: String,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let catalog = state.scheduler.catalog().await;
+    if catalog.engine(&engine_id).is_none() {
+        return openai_error(
+            StatusCode::NOT_FOUND,
+            format!("引擎 {engine_id} 不存在"),
+            "engine_not_found",
+        );
+    }
+    let requested = query_param(uri.query(), "model")
+        .or_else(|| header_str(&headers, "x-localhub-model"));
+    let model_id = match requested {
+        Some(m) => m,
+        None => {
+            let running = state.scheduler.running_info().await;
+            if let Some(r) = running.filter(|r| r.engine_id == engine_id) {
+                r.model_id
+            } else {
+                match catalog
+                    .models
+                    .iter()
+                    .find(|m| m.enabled && m.engine == engine_id)
+                    .map(|m| m.id.clone())
+                {
+                    Some(id) => id,
+                    None => {
+                        return openai_error(
+                            StatusCode::BAD_REQUEST,
+                            format!("引擎 {engine_id} 下没有可用模型，请先添加模型或指定 model"),
+                            "model_required",
+                        )
+                    }
+                }
+            }
+        }
+    };
+    // 先确认模型归属的引擎，避免为错误请求切换 GPU
+    match catalog.resolve(&model_id) {
+        Some((_, engine)) if engine.id == engine_id => {}
+        Some((_, engine)) => {
+            return openai_error(
+                StatusCode::BAD_REQUEST,
+                format!("模型 {model_id} 属于引擎 {}，不是 {engine_id}", engine.id),
+                "engine_mismatch",
+            );
+        }
+        None => {
+            return openai_error(
+                StatusCode::NOT_FOUND,
+                format!("模型不存在：{model_id}"),
+                "model_not_found",
+            );
+        }
+    }
+    let lease = match state.scheduler.acquire(&model_id).await {
+        Ok(l) => l,
+        Err(e) => return sched_error_openai(e),
+    };
+    let path_part = format!("/{}", path.trim_start_matches('/'));
+    let query = uri
+        .query()
+        .map(|q| strip_query_param(q, "model"))
+        .filter(|q| !q.is_empty());
+    let path_and_query = match query {
+        Some(q) => format!("{path_part}?{q}"),
+        None => path_part,
+    };
+    forward(&state, lease, method, path_and_query, headers, body).await
+}

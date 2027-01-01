@@ -1,0 +1,15 @@
+# Stable Diffusion WebUI Forge：图像生成
+# 通过 /proxy/forge/sdapi/v1/txt2img 等 Forge API 调用
+id = "forge"
+name = "Forge"
+description = "Stable Diffusion WebUI Forge，启用 --api 后通过 /proxy/forge/sdapi/v1/... 调用"
+capabilities = ["image"]
+protocol = "custom"
+command = "python"
+args = ["launch.py", "--listen", "--port", "{port}", "--api"]
+cwd = "~/stable-diffusion-webui-forge"
+health_path = "/internal/ping"
+ready_timeout_secs = 240
+idle_timeout_secs = 300
+shared = true
+docs_url = "https://github.com/lllyasviel/stable-diffusion-webui-forge"

@@ -1,0 +1,16 @@
+# ComfyUI：图像 / 视频生成工作流引擎
+# 启动需要在 ComfyUI 源码目录，命令可能是 python / python3，按本机环境调整
+# 对外通过 /proxy/comfyui/prompt、/proxy/comfyui/view 等原生接口调用
+id = "comfyui"
+name = "ComfyUI"
+description = "节点式图像 / 视频生成引擎，通过 /proxy/comfyui/... 透传 ComfyUI 原生 API"
+capabilities = ["image", "video"]
+protocol = "comfyui"
+command = "python"
+args = ["main.py", "--listen", "{host}", "--port", "{port}"]
+cwd = "~/ComfyUI"
+health_path = "/system_stats"
+ready_timeout_secs = 180
+idle_timeout_secs = 300
+shared = true
+docs_url = "https://github.com/comfyanonymous/ComfyUI"

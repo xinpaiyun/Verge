@@ -1,0 +1,21 @@
+# llama.cpp：GGUF 文本 / 向量 / 多模态推理，原生 OpenAI 兼容接口
+# 占位符：{host} {port} {model_path} {model_dir} {model_id} {model_name} {param.xxx}
+id = "llama-cpp"
+name = "llama.cpp"
+description = "GGUF 模型推理引擎，提供 OpenAI 兼容的 chat / completions / embeddings 接口"
+capabilities = ["text", "embedding", "ocr"]
+protocol = "openai"
+command = "llama-server"
+args = [
+  "-m", "{model_path}",
+  "--alias", "{model_id}",
+  "--host", "{host}",
+  "--port", "{port}",
+  "-ngl", "{param.gpu_layers}",
+  "-c", "{param.ctx_size}",
+]
+default_params = { gpu_layers = 99, ctx_size = 4096 }
+health_path = "/health"
+ready_timeout_secs = 180
+idle_timeout_secs = 180
+docs_url = "https://github.com/ggml-org/llama.cpp"

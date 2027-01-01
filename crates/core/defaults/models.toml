@@ -1,0 +1,236 @@
+# LocalHub 全局设置与模型清单
+# 修改后可在控制台点“重载配置”或调用 POST /api/reload 生效
+
+[settings]
+# 显存预算（MB），模型预估 vram_mb 超过它时拒绝加载；0 = 不限制
+# 默认按 8G 显存的 3070 设定
+vram_budget_mb = 8192
+# 引擎空闲多久后自动释放 GPU（秒），引擎或模型可单独覆盖
+idle_timeout_secs = 180
+# 切换模型时等待 GPU 空闲的超时（秒）
+acquire_timeout_secs = 600
+# API 默认端口（被占用时自动改用空闲端口）
+api_port = 11435
+
+# ---------------- 文本推理 ----------------
+
+[[models]]
+id = "qwen2.5-7b-instruct"
+name = "Qwen2.5 7B Instruct (Q4_K_M)"
+engine = "llama-cpp"
+capability = "text"
+path = "~/models/qwen2.5-7b-instruct-q4_k_m.gguf"
+vram_mb = 5200
+description = "通用中文对话与工具调用，8G 显存主力模型"
+aliases = ["qwen7b", "qwen"]
+params = { ctx_size = 4096 }
+
+[[models]]
+id = "qwen2.5-3b-instruct"
+name = "Qwen2.5 3B Instruct (Q4_K_M)"
+engine = "llama-cpp"
+capability = "text"
+path = "~/models/qwen2.5-3b-instruct-q4_k_m.gguf"
+vram_mb = 2600
+description = "轻量对话模型，可留更多显存给长上下文"
+params = { ctx_size = 8192 }
+
+[[models]]
+id = "strata-default"
+name = "Strata 文本模型（待配置）"
+engine = "strata"
+capability = "text"
+path = ""
+vram_mb = 4000
+description = "Strata 引擎示例模型，按实际模型文件修改 path"
+enabled = false
+
+[[models]]
+id = "basalt-default"
+name = "basalt 文本模型（待配置）"
+engine = "basalt"
+capability = "text"
+path = ""
+vram_mb = 4000
+description = "basalt 引擎示例模型，按实际模型文件修改 path"
+enabled = false
+
+# ---------------- 向量检索 / 重排 ----------------
+
+[[models]]
+id = "bge-m3"
+name = "BGE-M3 向量模型 (Q4_K_M)"
+engine = "llama-cpp"
+capability = "embedding"
+path = "~/models/bge-m3-q4_k_m.gguf"
+vram_mb = 1200
+description = "多语言向量检索，走 llama-server --embeddings"
+params = { ctx_size = 8192 }
+extra_args = ["--embeddings"]
+
+[[models]]
+id = "bge-reranker-v2-m3"
+name = "BGE Reranker v2 M3 (Q4_K_M)"
+engine = "llama-cpp"
+capability = "rerank"
+path = "~/models/bge-reranker-v2-m3-q4_k_m.gguf"
+vram_mb = 1200
+description = "重排模型，走 llama-server --reranking（参数随 llama.cpp 版本可能不同）"
+params = { ctx_size = 4096 }
+extra_args = ["--reranking"]
+
+[[models]]
+id = "xinference-bge-reranker"
+name = "Xinference BGE Reranker v2 M3"
+engine = "xinference"
+capability = "rerank"
+path = ""
+engine_model = "BAAI/bge-reranker-v2-m3"
+vram_mb = 1500
+description = "经 Xinference 提供服务，需先在 Xinference 中 launch 同名模型"
+
+[[models]]
+id = "fastretrieval-rerank"
+name = "fastretrieval 重排（待配置）"
+engine = "fastretrieval"
+capability = "rerank"
+path = ""
+vram_mb = 1200
+description = "fastretrieval 示例模型（参考模板）"
+enabled = false
+
+# ---------------- 图像 / 视频 ----------------
+
+[[models]]
+id = "sdxl-turbo"
+name = "SDXL Turbo（ComfyUI 工作流）"
+engine = "comfyui"
+capability = "image"
+path = ""
+vram_mb = 5000
+description = "在 ComfyUI 中通过 /proxy/comfyui/prompt 提交工作流 JSON"
+
+[[models]]
+id = "sd15-forge"
+name = "SD 1.5（Forge）"
+engine = "forge"
+capability = "image"
+path = ""
+vram_mb = 3500
+description = "Forge 启动后通过 /proxy/forge/sdapi/v1/txt2img 调用"
+
+[[models]]
+id = "tela-video"
+name = "Tela 图像 / 视频（待配置）"
+engine = "tela"
+capability = "video"
+path = ""
+vram_mb = 6000
+description = "Tela 引擎示例模型（参考模板）"
+enabled = false
+
+[[models]]
+id = "phobos-video"
+name = "PhobosStream 视频（待配置）"
+engine = "phobos-stream"
+capability = "video"
+path = ""
+vram_mb = 6000
+description = "PhobosStream 引擎示例模型（参考模板）"
+enabled = false
+
+# ---------------- 音频 ----------------
+
+[[models]]
+id = "whisper-large-v3-turbo"
+name = "Whisper Large v3 Turbo (Q5_0)"
+engine = "whisper-cpp"
+capability = "audio"
+path = "~/models/ggml-large-v3-turbo-q5_0.bin"
+vram_mb = 1200
+description = "语音转写，OpenAI 兼容 /v1/audio/transcriptions"
+aliases = ["whisper"]
+
+[[models]]
+id = "rapidspeech-default"
+name = "RapidSpeech.cpp（待配置）"
+engine = "rapidspeech-cpp"
+capability = "audio"
+path = ""
+vram_mb = 800
+description = "RapidSpeech.cpp 示例模型（参考模板）"
+enabled = false
+
+[[models]]
+id = "arioso-tts"
+name = "arioso 语音合成（待配置）"
+engine = "arioso"
+capability = "audio"
+path = ""
+vram_mb = 800
+description = "arioso 引擎示例模型（参考模板）"
+enabled = false
+
+# ---------------- 3D 生成与空间理解 ----------------
+
+[[models]]
+id = "trellis2-default"
+name = "trellis2.cpp 3D 生成（待配置）"
+engine = "trellis2-cpp"
+capability = "spatial"
+path = ""
+vram_mb = 6000
+description = "trellis2.cpp 示例模型（参考模板）"
+enabled = false
+
+[[models]]
+id = "kimodo-default"
+name = "kimodo.cpp（待配置）"
+engine = "kimodo-cpp"
+capability = "spatial"
+path = ""
+vram_mb = 4000
+description = "kimodo.cpp 示例模型（参考模板）"
+enabled = false
+
+[[models]]
+id = "depth-anything-v2"
+name = "Depth Anything V2（待配置）"
+engine = "depth-anything-cpp"
+capability = "spatial"
+path = ""
+vram_mb = 1500
+description = "深度估计示例模型（参考模板）"
+enabled = false
+
+[[models]]
+id = "locate-anything"
+name = "Locate Anything（待配置）"
+engine = "locate-anything-cpp"
+capability = "spatial"
+path = ""
+vram_mb = 1500
+description = "开放词汇定位示例模型（参考模板）"
+enabled = false
+
+# ---------------- OCR 与文档解析 ----------------
+
+[[models]]
+id = "minicpm-ocr"
+name = "MiniCPM-OCR 1.0（待配置）"
+engine = "minicpm-ocr"
+capability = "ocr"
+path = ""
+vram_mb = 2500
+description = "MiniCPM-OCR 1.0 示例模型（参考模板）"
+enabled = false
+
+[[models]]
+id = "surya-ocr"
+name = "Surya OCR（待配置）"
+engine = "surya"
+capability = "ocr"
+path = ""
+vram_mb = 1200
+description = "Surya 示例模型（参考模板）"
+enabled = false

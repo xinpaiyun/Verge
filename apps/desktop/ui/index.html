@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LocalHub 本地模型控制台</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">LH</div>
+        <div class="brand-text">
+          <h1>LocalHub</h1>
+          <p>本地模型统一调度台</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="api-chip" id="api-chip" title="点击复制统一 API 地址">
+          <span class="api-dot"></span>
+          <span class="api-label">统一 API</span>
+          <code id="api-base">连接中…</code>
+          <span class="copy-hint">复制</span>
+        </button>
+        <button class="btn ghost" id="btn-reload">重载配置</button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner hidden"></div>
+
+    <main class="main">
+      <section class="hero">
+        <div class="card status-card">
+          <div class="card-head">
+            <span class="eyebrow">GPU 当前占用</span>
+            <span id="status-badge" class="badge">空闲</span>
+          </div>
+          <div id="running-body" class="running-body"></div>
+        </div>
+        <div class="stats">
+          <div class="card stat">
+            <span class="eyebrow">显存预算</span>
+            <div class="stat-value" id="stat-vram">—</div>
+            <div class="stat-sub">单卡独占调度 · 超出预算拒绝加载</div>
+          </div>
+          <div class="card stat">
+            <span class="eyebrow">空闲自动释放</span>
+            <div class="stat-value" id="stat-idle">—</div>
+            <div class="stat-sub">无请求超时后自动释放 GPU</div>
+          </div>
+          <div class="card stat">
+            <span class="eyebrow">模型 / 引擎</span>
+            <div class="stat-value" id="stat-count">—</div>
+            <div class="stat-sub" id="stat-config">配置目录 —</div>
+          </div>
+        </div>
+      </section>
+
+      <nav class="tabs" id="tabs">
+        <button class="tab active" data-tab="models">模型 <span class="tab-count" id="count-models">0</span></button>
+        <button class="tab" data-tab="engines">引擎 <span class="tab-count" id="count-engines">0</span></button>
+        <button class="tab" data-tab="logs">运行日志</button>
+      </nav>
+
+      <section class="panel" id="panel-models">
+        <div class="chips" id="cap-chips"></div>
+        <div class="grid" id="models-grid"></div>
+      </section>
+
+      <section class="panel hidden" id="panel-engines">
+        <div class="grid" id="engines-grid"></div>
+      </section>
+
+      <section class="panel hidden" id="panel-logs">
+        <div class="card logs-card">
+          <div class="logs-head">
+            <span class="eyebrow" id="logs-model">当前引擎日志</span>
+            <button class="btn ghost small" id="btn-logs-refresh">刷新</button>
+          </div>
+          <pre class="logs" id="logs-view">暂无日志</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>
