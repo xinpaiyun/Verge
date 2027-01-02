@@ -234,6 +234,31 @@ curl http://127.0.0.1:11435/v1/chat/completions \
 （必要时排队等 GPU）；不写 `model` 时按请求路径推断能力（`/v1/chat/completions` → 文本、
 `/v1/embeddings` → 向量检索），优先用正在跑的那个，其次挑第一个匹配能力的模型。
 
+## 发布与升级
+
+版本号写在两处，发布时一起改：
+
+- `Cargo.toml` → `[workspace.package] version`
+- `apps/desktop/src-tauri/tauri.conf.json` → `version`
+
+打 NSIS 安装包（当前用户安装，中文界面，不需要管理员）：
+
+```bash
+cd apps/desktop/src-tauri && cargo tauri build --bundles nsis
+```
+
+产物在 `target/release/bundle/nsis/Verge_<版本>_x64-setup.exe`，直接运行就是安装 / 升级：
+同一个 identifier 的新版会覆盖旧版，**配置目录 `~/.verge/config` 不受影响**。
+
+装好之后：
+
+- 程序落在 `%LOCALAPPDATA%\Verge\`
+- API 端口自动切到 **11436**（安装实例）；源码里跑的开发实例用 11435，两个不撞
+- 两类实例共用同一份 `~/.verge/config`，开发时配好的模型装好后直接能用
+- 同时抢 GPU 由 `gpu.lock` 兜底
+
+> 只想跑源码、不打安装包时，直接 `cargo run -p verge-desktop` 即可。
+
 ## 开发
 
 ```bash
