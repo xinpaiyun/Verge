@@ -4,17 +4,20 @@ use crate::types::{Capability, EngineSpec, ModelSpec};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use futures_util::Stream;
+use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::json;
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tower_http::cors::{Any, CorsLayer};
 
 pub struct AppState {
@@ -41,6 +44,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/engines/{id}/stop", post(stop_engine))
         .route("/api/logs", get(api_logs))
         .route("/api/reload", post(reload_config))
+        .route("/api/queue", get(api_queue))
+        .route("/api/queue/{id}/cancel", post(cancel_queue_item))
+        .route("/api/events", get(api_events))
         .route("/proxy/{engine_id}", any(raw_proxy_root))
         .route("/proxy/{engine_id}/{*path}", any(raw_proxy))
         .route("/v1/{*path}", any(unified_proxy))
@@ -84,6 +90,7 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Valu
     let catalog = state.scheduler.catalog().await;
     let running = state.scheduler.running_info().await;
     let loading = state.scheduler.loading();
+    let queue = state.scheduler.queue();
     let uptime = state.started_at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
     Json(json!({
         "name": "Verge",
@@ -93,6 +100,8 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Valu
         "uptime_secs": uptime,
         "running": running,
         "loading": loading,
+        "queue": queue,
+        "queue_len": queue.len(),
         "vram_budget_mb": catalog.settings.vram_budget_mb,
         "idle_timeout_secs": catalog.settings.idle_timeout_secs,
         "acquire_timeout_secs": catalog.settings.acquire_timeout_secs,
@@ -100,6 +109,66 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Valu
         "engine_count": catalog.engines.len(),
         "config_dir": state.config_dir.display().to_string(),
     }))
+}
+
+/// 等待 GPU 的请求队列。
+async fn api_queue(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let queue = state.scheduler.queue();
+    Json(json!({ "queue": queue, "queue_len": queue.len() }))
+}
+
+/// 取消一个等待中的请求。
+async fn cancel_queue_item(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<u64>,
+) -> Response {
+    if state.scheduler.cancel_waiter(id) {
+        Json(json!({ "ok": true, "cancelled": id })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("等待请求 {id} 不存在或已结束"), "code": "waiter_not_found" })),
+        )
+            .into_response()
+    }
+}
+
+/// 调度状态事件流（SSE）：运行中模型变化、加载状态、等待队列变化。
+async fn api_events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.scheduler.subscribe();
+    let first = Event::default().event("status").data(
+        json!({
+            "kind": "status",
+            "running": state.scheduler.running_info().await,
+            "loading": state.scheduler.loading(),
+            "queue": state.scheduler.queue(),
+        })
+        .to_string(),
+    );
+    let stream = futures_util::stream::iter(vec![Ok(first)]).chain(futures_util::stream::unfold(
+        rx,
+        |mut rx| async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let kind = match &ev {
+                            crate::scheduler::SchedulerEvent::Running { .. } => "running",
+                            crate::scheduler::SchedulerEvent::Queue { .. } => "queue",
+                        };
+                        let data = serde_json::to_string(&ev).unwrap_or_default();
+                        let event = Event::default().event(kind).data(data);
+                        return Some((Ok(event), rx));
+                    }
+                    // 消费过慢导致丢事件：继续等下一条，状态查询接口始终可拿到全量。
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    ));
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 #[derive(Serialize)]
@@ -206,6 +275,7 @@ fn sched_status(err: &SchedulerError) -> (StatusCode, &'static str) {
         SchedulerError::BudgetExceeded(_) => (StatusCode::CONFLICT, "vram_budget_exceeded"),
         SchedulerError::StartFailed(_) => (StatusCode::BAD_GATEWAY, "engine_start_failed"),
         SchedulerError::Busy(_) => (StatusCode::SERVICE_UNAVAILABLE, "engine_busy"),
+        SchedulerError::Cancelled(_) => (StatusCode::SERVICE_UNAVAILABLE, "request_cancelled"),
         SchedulerError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
     }
 }
@@ -241,6 +311,15 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// 解析客户端自定义的等待 GPU 超时（秒），来自 `x-verge-wait` 请求头。
+/// 不传则使用 models.toml 里的 `settings.acquire_timeout_secs`。
+fn wait_override(headers: &HeaderMap) -> Option<Duration> {
+    header_str(headers, "x-verge-wait")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .map(Duration::from_secs)
 }
 
 fn percent_decode(input: &str) -> String {
@@ -489,7 +568,7 @@ async fn unified_proxy(
         }
     };
 
-    let lease = match state.scheduler.acquire(&model_id).await {
+    let lease = match state.scheduler.acquire(&model_id, wait_override(&headers)).await {
         Ok(l) => l,
         Err(e) => return sched_error_openai(e),
     };
@@ -601,7 +680,7 @@ async fn raw_proxy_impl(
             );
         }
     }
-    let lease = match state.scheduler.acquire(&model_id).await {
+    let lease = match state.scheduler.acquire(&model_id, wait_override(&headers)).await {
         Ok(l) => l,
         Err(e) => return sched_error_openai(e),
     };

@@ -4,11 +4,13 @@ use crate::logbuf::LogBuffer;
 use crate::types::{EngineSpec, ModelSpec};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, Notify, OwnedRwLockReadGuard, RwLock};
 
 #[derive(Debug)]
 pub enum SchedulerError {
@@ -18,6 +20,7 @@ pub enum SchedulerError {
     BudgetExceeded(String),
     StartFailed(String),
     Busy(String),
+    Cancelled(String),
     Internal(String),
 }
 
@@ -30,6 +33,7 @@ impl fmt::Display for SchedulerError {
             SchedulerError::BudgetExceeded(m) => write!(f, "{m}"),
             SchedulerError::StartFailed(m) => write!(f, "引擎启动失败：{m}"),
             SchedulerError::Busy(m) => write!(f, "{m}"),
+            SchedulerError::Cancelled(m) => write!(f, "{m}"),
             SchedulerError::Internal(m) => write!(f, "内部错误：{m}"),
         }
     }
@@ -56,6 +60,34 @@ pub struct RunningInfo {
     pub shared: bool,
 }
 
+/// 等待 GPU 的请求快照。
+#[derive(Debug, Clone, Serialize)]
+pub struct WaiterInfo {
+    /// 等待者编号，可用于取消。
+    pub id: u64,
+    pub model_id: String,
+    pub model_name: String,
+    /// 已等待秒数。
+    pub waiting_secs: u64,
+    /// 队列位置，1 为队首。
+    pub position: usize,
+    /// 是否为队首（正在等待或执行切换）。
+    pub active: bool,
+}
+
+/// 调度状态变化事件，供 SSE 推送。
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SchedulerEvent {
+    /// 运行中的模型或加载状态发生变化。
+    Running {
+        running: Option<RunningInfo>,
+        loading: Option<String>,
+    },
+    /// 等待队列发生变化。
+    Queue { waiters: Vec<WaiterInfo> },
+}
+
 /// 一次请求持有的 GPU 租约；只要它存活，调度器就不会切走或停止当前引擎。
 pub struct Lease {
     _guard: OwnedRwLockReadGuard<RuntimeState>,
@@ -71,18 +103,101 @@ struct RuntimeState {
     last_logs: Option<(String, Arc<LogBuffer>)>,
 }
 
+/// 一个等待 GPU 的请求。
+#[derive(Debug, Clone)]
+struct Waiter {
+    id: u64,
+    model_id: String,
+    model_name: String,
+    since: Instant,
+    /// 取消信号：显式取消或客户端断开时触发。
+    cancel: Arc<Notify>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Inner {
+    /// 当前等待队列快照。
+    fn queue(&self) -> Vec<WaiterInfo> {
+        let q = self.waiters.lock().unwrap();
+        q.iter()
+            .enumerate()
+            .map(|(i, w)| WaiterInfo {
+                id: w.id,
+                model_id: w.model_id.clone(),
+                model_name: w.model_name.clone(),
+                waiting_secs: w.since.elapsed().as_secs(),
+                position: i + 1,
+                active: i == 0,
+            })
+            .collect()
+    }
+
+    /// 把等待者移出队列，并唤醒其他等待者重新检查队首。
+    fn unregister_waiter(&self, id: u64) {
+        {
+            let mut q = self.waiters.lock().unwrap();
+            if let Some(pos) = q.iter().position(|w| w.id == id) {
+                q.remove(pos);
+            }
+        }
+        // 队首可能变了，唤醒所有等待者重新检查。
+        self.changed.notify_waiters();
+        let waiters = self.queue();
+        let _ = self.events.send(SchedulerEvent::Queue { waiters });
+    }
+}
+
 struct Inner {
     catalog: RwLock<Catalog>,
     state: Arc<RwLock<RuntimeState>>,
     /// 正在启动中的模型 id（加载期间状态接口不阻塞）。
     loading: std::sync::Mutex<Option<String>>,
     config_dir: PathBuf,
+    /// 等待 GPU 的请求队列，FIFO，保证先到先得。
+    waiters: std::sync::Mutex<VecDeque<Waiter>>,
+    next_waiter_id: AtomicU64,
+    /// 调度状态变化广播。
+    events: broadcast::Sender<SchedulerEvent>,
+    /// 状态变化信号：唤醒正在等待的请求。
+    changed: Notify,
+}
+
+/// 等待者登记的守卫：无论正常返回、显式取消还是客户端断开，都会把等待者从队列里摘掉。
+struct WaiterGuard {
+    inner: Arc<Inner>,
+    waiter: Waiter,
+    done: bool,
+}
+
+impl WaiterGuard {
+    fn new(inner: Arc<Inner>, waiter: Waiter) -> Self {
+        Self {
+            inner,
+            waiter,
+            done: false,
+        }
+    }
+
+    /// 正常结束：注销等待者并唤醒其他等待者。
+    fn finish(mut self) {
+        self.done = true;
+        self.inner.unregister_waiter(self.waiter.id);
+    }
+}
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            self.inner.unregister_waiter(self.waiter.id);
+        }
+    }
 }
 
 /// 单卡（独占 GPU）模型调度器：
 /// - 同一时刻只运行一个引擎进程；
 /// - 同一模型的并发请求共享读锁，可并行转发；
-/// - 请求其他模型时先停止旧引擎再启动新引擎；
+/// - 请求其他模型时按 FIFO 排队，先到先得，避免后来的请求插队；
+/// - 等待中的请求可随时取消，客户端断开也会自动清理；
 /// - 空闲超过 idle_timeout 自动释放 GPU。
 pub struct Scheduler {
     inner: Arc<Inner>,
@@ -91,6 +206,7 @@ pub struct Scheduler {
 impl Scheduler {
     pub async fn new(config_dir: PathBuf) -> anyhow::Result<Self> {
         let catalog = load_catalog(&config_dir)?;
+        let (events, _) = broadcast::channel(128);
         let inner = Arc::new(Inner {
             catalog: RwLock::new(catalog),
             state: Arc::new(RwLock::new(RuntimeState {
@@ -99,6 +215,10 @@ impl Scheduler {
             })),
             loading: std::sync::Mutex::new(None),
             config_dir,
+            waiters: std::sync::Mutex::new(VecDeque::new()),
+            next_waiter_id: AtomicU64::new(1),
+            events,
+            changed: Notify::new(),
         });
         let scheduler = Self { inner };
         scheduler.spawn_reaper();
@@ -111,6 +231,11 @@ impl Scheduler {
 
     pub async fn catalog(&self) -> Catalog {
         self.inner.catalog.read().await.clone()
+    }
+
+    /// 订阅调度状态变化。
+    pub fn subscribe(&self) -> broadcast::Receiver<SchedulerEvent> {
+        self.inner.events.subscribe()
     }
 
     fn set_loading(&self, model_id: Option<&str>) {
@@ -141,51 +266,246 @@ impl Scheduler {
         });
     }
 
+    // ---------- 等待队列 ----------
+
+    fn register_waiter(&self, model_id: &str, model_name: &str) -> Waiter {
+        let id = self.inner.next_waiter_id.fetch_add(1, Ordering::Relaxed);
+        let waiter = Waiter {
+            id,
+            model_id: model_id.to_string(),
+            model_name: model_name.to_string(),
+            since: Instant::now(),
+            cancel: Arc::new(Notify::new()),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        self.inner.waiters.lock().unwrap().push_back(waiter.clone());
+        self.publish_queue();
+        waiter
+    }
+
+    /// 是否队首：只有队首有资格发起模型切换，保证先到先得。
+    fn is_head(&self, id: u64) -> bool {
+        self.inner
+            .waiters
+            .lock()
+            .unwrap()
+            .front()
+            .map(|w| w.id == id)
+            .unwrap_or(false)
+    }
+
+    /// 当前等待队列快照。
+    pub fn queue(&self) -> Vec<WaiterInfo> {
+        self.inner.queue()
+    }
+
+    /// 取消一个等待中的请求。返回是否命中。
+    pub fn cancel_waiter(&self, id: u64) -> bool {
+        let target = {
+            let q = self.inner.waiters.lock().unwrap();
+            q.iter()
+                .find(|w| w.id == id)
+                .map(|w| (w.cancelled.clone(), w.cancel.clone()))
+        };
+        match target {
+            Some((cancelled, cancel)) => {
+                cancelled.store(true, Ordering::SeqCst);
+                // notify_one 会存下一个许可，等待者随后一定能立刻收到信号。
+                cancel.notify_one();
+                // 立即出队，控制台里的这一行马上消失，不用等请求真正结束。
+                self.inner.unregister_waiter(id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn publish_queue(&self) {
+        let waiters = self.queue();
+        let _ = self
+            .inner
+            .events
+            .send(SchedulerEvent::Queue { waiters });
+    }
+
+    async fn publish_running(&self) {
+        let running = self.running_info().await;
+        let loading = self.loading();
+        let _ = self
+            .inner
+            .events
+            .send(SchedulerEvent::Running { running, loading });
+    }
+
+    // ---------- 租约 ----------
+
+    /// 尝试直接拿到租约：当前引擎正是所需模型时无需排队。
+    async fn try_lease(
+        &self,
+        model: &ModelSpec,
+        engine: &EngineSpec,
+        key: &str,
+    ) -> Option<Lease> {
+        // 用 try_read 而非阻塞读：一旦有切换在排队，读锁也会被挡下，
+        // 此时请求转入可见的等待队列，而不是静默阻塞。
+        let guard = self.inner.state.clone().try_read_owned().ok()?;
+        let inst = guard.running.as_ref()?;
+        if inst.key != key {
+            return None;
+        }
+        inst.touch();
+        let base_url = inst.base_url.clone();
+        Some(Lease {
+            _guard: guard,
+            model_id: model.id.clone(),
+            key: key.to_string(),
+            engine_id: engine.id.clone(),
+            base_url,
+            engine_model: model.engine_model.clone(),
+        })
+    }
+
     /// 获取某个模型的 GPU 租约：必要时停止旧引擎并启动新引擎。
-    pub async fn acquire(&self, model_ref: &str) -> Result<Lease, SchedulerError> {
+    ///
+    /// `wait_override` 可覆盖全局的等待超时（秒），供客户端自定义。
+    pub async fn acquire(
+        &self,
+        model_ref: &str,
+        wait_override: Option<Duration>,
+    ) -> Result<Lease, SchedulerError> {
         let catalog = self.inner.catalog.read().await.clone();
         let (model, engine) = self.resolve(&catalog, model_ref)?;
         let key = Catalog::instance_key(&model, &engine);
-        let acquire_timeout = Duration::from_secs(catalog.settings.acquire_timeout_secs.max(1));
+        let acquire_timeout = wait_override
+            .unwrap_or_else(|| Duration::from_secs(catalog.settings.acquire_timeout_secs.max(1)));
+        let deadline = tokio::time::Instant::now() + acquire_timeout;
 
         // 快路径：当前引擎正是所需模型，直接共享读锁
-        {
-            let guard = self.inner.state.clone().read_owned().await;
-            if let Some(inst) = &guard.running {
-                if inst.key == key {
-                    inst.touch();
-                    let base_url = inst.base_url.clone();
-                    return Ok(Lease {
-                        _guard: guard,
-                        model_id: model.id.clone(),
-                        key,
-                        engine_id: engine.id.clone(),
-                        base_url,
-                        engine_model: model.engine_model.clone(),
-                    });
-                }
-            }
+        if let Some(lease) = self.try_lease(&model, &engine, &key).await {
+            return Ok(lease);
         }
 
-        // 需要切换：拿写锁（写锁排队时会阻塞新的同模型读请求，避免饥饿）
-        let mut w = tokio::time::timeout(acquire_timeout, self.inner.state.clone().write_owned())
-            .await
-            .map_err(|_| {
-                SchedulerError::Busy("等待 GPU 空闲超时，当前有其他模型正在处理请求".to_string())
-            })?;
+        // 登记等待者，进入 FIFO 队列
+        let waiter = self.register_waiter(&model.id, &model.name);
+        let guard = WaiterGuard::new(self.inner.clone(), waiter.clone());
 
-        let same = w
-            .running
-            .as_ref()
-            .filter(|i| i.key == key)
-            .map(|i| {
-                i.touch();
-                i.base_url.clone()
-            });
-        if let Some(base_url) = same {
-            let guard = w.downgrade();
+        loop {
+            if waiter.cancelled.load(Ordering::SeqCst) {
+                return Err(SchedulerError::Cancelled(format!(
+                    "请求已取消：{}",
+                    model.name
+                )));
+            }
+
+            // 复查快路径：可能已有别的请求把模型加载好了
+            if let Some(lease) = self.try_lease(&model, &engine, &key).await {
+                guard.finish();
+                return Ok(lease);
+            }
+
+            // 非队首：等待被唤醒（队首变化或运行模型变化）
+            if !self.is_head(waiter.id) {
+                let changed = self.inner.changed.notified();
+                tokio::pin!(changed);
+                // 先登记再检查，避免错过唤醒
+                changed.as_mut().enable();
+                if self.is_head(waiter.id) {
+                    continue;
+                }
+                tokio::select! {
+                    _ = &mut changed => {}
+                    _ = waiter.cancel.notified() => {}
+                    _ = tokio::time::sleep_until(deadline) => {
+                        return Err(SchedulerError::Busy(
+                            "等待 GPU 空闲超时，当前有其他模型正在处理请求".to_string(),
+                        ));
+                    }
+                }
+                continue;
+            }
+
+            // 队首：拿写锁执行切换
+            let write_guard = tokio::select! {
+                _ = waiter.cancel.notified() => {
+                    return Err(SchedulerError::Cancelled(format!(
+                        "请求已取消：{}",
+                        model.name
+                    )));
+                }
+                res = tokio::time::timeout_at(deadline, self.inner.state.clone().write_owned()) => res,
+            };
+            let mut w = match write_guard {
+                Ok(w) => w,
+                Err(_) => {
+                    return Err(SchedulerError::Busy(
+                        "等待 GPU 空闲超时，当前有其他模型正在处理请求".to_string(),
+                    ))
+                }
+            };
+
+            // 拿到写锁后再复查一次，避免不必要的切换
+            if waiter.cancelled.load(Ordering::SeqCst) {
+                return Err(SchedulerError::Cancelled(format!(
+                    "请求已取消：{}",
+                    model.name
+                )));
+            }
+            if let Some(inst) = w.running.as_ref().filter(|i| i.key == key) {
+                inst.touch();
+                let base_url = inst.base_url.clone();
+                let read_guard = w.downgrade();
+                guard.finish();
+                self.publish_running().await;
+                return Ok(Lease {
+                    _guard: read_guard,
+                    model_id: model.id.clone(),
+                    key,
+                    engine_id: engine.id.clone(),
+                    base_url,
+                    engine_model: model.engine_model.clone(),
+                });
+            }
+
+            precheck(&catalog, &model, &engine).map_err(map_start_err)?;
+            if let Some(old) = w.running.take() {
+                tracing::info!(target: "scheduler", "切换模型：停止 {}，释放 GPU", old.model_id);
+                let logs = old.logs.clone();
+                let old_model = old.model_id.clone();
+                old.stop().await;
+                w.last_logs = Some((old_model, logs));
+            }
+
+            self.set_loading(Some(&model.id));
+            self.publish_running().await;
+            // 启动引擎期间也可以取消：丢弃 start_instance 的 future 会连带结束子进程（kill_on_drop），
+            // GPU 随即释放，队列里的下一位可以接手。
+            let started = tokio::select! {
+                res = start_instance(&catalog, &model, &engine) => res,
+                _ = waiter.cancel.notified() => {
+                    self.set_loading(None);
+                    return Err(SchedulerError::Cancelled(format!(
+                        "请求已取消：{}",
+                        model.name
+                    )));
+                }
+            };
+            self.set_loading(None);
+            let inst = started.map_err(map_start_err)?;
+            let base_url = inst.base_url.clone();
+            tracing::info!(target: "scheduler", "模型 {} 已就绪：{}", model.id, base_url);
+            w.running = Some(inst);
+            // 切换期间可能收到了取消：引擎已经换好，但不再服务这个请求。
+            if waiter.cancelled.load(Ordering::SeqCst) {
+                return Err(SchedulerError::Cancelled(format!(
+                    "请求已取消：{}",
+                    model.name
+                )));
+            }
+            let read_guard = w.downgrade();
+            guard.finish();
+            self.publish_running().await;
             return Ok(Lease {
-                _guard: guard,
+                _guard: read_guard,
                 model_id: model.id.clone(),
                 key,
                 engine_id: engine.id.clone(),
@@ -193,32 +513,6 @@ impl Scheduler {
                 engine_model: model.engine_model.clone(),
             });
         }
-
-        precheck(&catalog, &model, &engine).map_err(map_start_err)?;
-        if let Some(old) = w.running.take() {
-            tracing::info!(target: "scheduler", "切换模型：停止 {}，释放 GPU", old.model_id);
-            let logs = old.logs.clone();
-            let old_model = old.model_id.clone();
-            old.stop().await;
-            w.last_logs = Some((old_model, logs));
-        }
-
-        self.set_loading(Some(&model.id));
-        let started = start_instance(&catalog, &model, &engine).await;
-        self.set_loading(None);
-        let inst = started.map_err(map_start_err)?;
-        let base_url = inst.base_url.clone();
-        tracing::info!(target: "scheduler", "模型 {} 已就绪：{}", model.id, base_url);
-        w.running = Some(inst);
-        let guard = w.downgrade();
-        Ok(Lease {
-            _guard: guard,
-            model_id: model.id.clone(),
-            key,
-            engine_id: engine.id.clone(),
-            base_url,
-            engine_model: model.engine_model.clone(),
-        })
     }
 
     /// 手动加载（强制切换），用于控制台“加载”按钮。
@@ -247,6 +541,8 @@ impl Scheduler {
         let info = running_info_from(&inst, &catalog);
         tracing::info!(target: "scheduler", "模型 {} 已就绪：{}", model.id, inst.base_url);
         w.running = Some(inst);
+        drop(w);
+        self.publish_running().await;
         Ok(info)
     }
 
@@ -263,6 +559,8 @@ impl Scheduler {
                 old.stop().await;
                 w.last_logs = Some((old_model, logs));
             }
+            drop(w);
+            self.publish_running().await;
             return Ok(true);
         }
         Ok(false)
@@ -278,6 +576,8 @@ impl Scheduler {
                 old.stop().await;
                 w.last_logs = Some((old_model, logs));
             }
+            drop(w);
+            self.publish_running().await;
             return true;
         }
         false

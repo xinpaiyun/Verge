@@ -156,6 +156,7 @@ function renderHero(status) {
   const body = $("running-body");
   const running = status.running;
   const loading = status.loading;
+  const queue = status.queue || [];
 
   if (loading) {
     const model = state.models.find((m) => m.id === loading);
@@ -199,12 +200,43 @@ function renderHero(status) {
       </div>`;
   }
 
+  renderQueue(queue);
+
   $("stat-vram").textContent = status.vram_budget_mb
     ? `${status.vram_budget_mb} MB`
     : "不限制";
   $("stat-idle").textContent = formatDuration(status.idle_timeout_secs || 0);
   $("stat-count").textContent = `${status.model_count ?? state.models.length} / ${status.engine_count ?? state.engines.length}`;
   $("stat-config").textContent = `配置目录 ${status.config_dir || "—"}`;
+}
+
+/// 等待 GPU 的请求队列：按 FIFO 排队，先到先得。
+function renderQueue(queue) {
+  const el = $("queue-body");
+  if (!queue.length) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <div class="queue-head">
+      <span class="spinner"></span>
+      <span>${queue.length} 个请求在等待 GPU，按到达顺序依次切换</span>
+    </div>
+    <div class="queue-list">
+      ${queue
+        .map(
+          (w) => `
+        <div class="queue-item">
+          <span class="queue-pos">#${w.position}</span>
+          <span class="queue-name" title="${escapeHtml(w.model_id)}">${escapeHtml(w.model_name)}</span>
+          <span class="queue-wait">等待 ${formatDuration(w.waiting_secs)}</span>
+          <button class="btn ghost small" data-action="cancel-wait" data-waiter="${w.id}">取消</button>
+        </div>`
+        )
+        .join("")}
+    </div>`;
 }
 
 function renderChips() {
@@ -361,7 +393,58 @@ async function runAction(btn) {
     } finally {
       await refreshAll();
     }
+    return;
   }
+  if (action === "cancel-wait") {
+    const id = btn.dataset.waiter;
+    btn.disabled = true;
+    try {
+      await api(`/api/queue/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+      toast("已取消等待中的请求", "success");
+    } catch (err) {
+      toast(`取消失败：${err.message}`, "error");
+    } finally {
+      await refreshAll();
+    }
+  }
+}
+
+/// 订阅调度事件流：运行中模型、加载状态、等待队列变化都会实时推送。
+function subscribeEvents() {
+  if (typeof EventSource === "undefined") return;
+  let source;
+  try {
+    source = new EventSource(`${state.apiBase}/api/events`);
+  } catch (_) {
+    return;
+  }
+  source.onmessage = () => scheduleRefresh();
+  // 服务端推送的是具名事件（status / running / queue），onmessage 不会触发，需要单独监听。
+  ["status", "running", "queue"].forEach((name) => {
+    source.addEventListener(name, () => scheduleRefresh());
+  });
+  source.onerror = () => {
+    // EventSource 自带重连，这里只在连接彻底断开时降级为轮询。
+    if (source.readyState === EventSource.CLOSED) {
+      source.close();
+      setOfflineNotice();
+    }
+  };
+}
+
+let refreshTimer = null;
+
+/// 事件流驱动刷新：短时间内合并多次事件，避免频繁打接口。
+function scheduleRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null;
+    await refreshAll();
+  }, 300);
+}
+
+function setOfflineNotice() {
+  setOnline(false, `无法连接 Verge 服务（${state.apiBase}），已切换为轮询模式`);
 }
 
 function switchTab(tab) {
@@ -411,7 +494,9 @@ async function boot() {
   $("api-base").textContent = state.apiBase;
   bindEvents();
   await refreshAll();
-  setInterval(refreshAll, 2000);
+  subscribeEvents();
+  // 轮询作为兜底：事件流断线时仍能刷新状态。
+  setInterval(refreshAll, 4000);
   setInterval(refreshLogs, 2000);
 }
 
