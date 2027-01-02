@@ -173,7 +173,7 @@ function renderHero(status) {
         <span class="spinner"></span>
         <div>
           <div>正在加载 <strong>${escapeHtml(model ? model.name : loading)}</strong></div>
-          <div style="color: var(--text-dim); font-size: 12px; margin-top: 2px;">正在释放旧引擎并启动新引擎，首次加载需要等待模型载入显存</div>
+          <div class="small">正在释放旧引擎并启动新引擎，首次加载需要等待模型载入显存</div>
         </div>
       </div>`;
   } else if (running) {
@@ -282,7 +282,7 @@ function modelCard(m) {
     m.vram_mb ? `<span class="tag">${m.vram_mb} MB</span>` : "",
     m.engine_available
       ? `<span class="tag ok">引擎可用</span>`
-      : `<span class="tag err">引擎未安装</span>`,
+      : `<span class="tag">引擎未安装</span>`,
     m.file_ready
       ? `<span class="tag ok">文件就绪</span>`
       : `<span class="tag warn">缺少模型文件</span>`,
@@ -298,7 +298,7 @@ function modelCard(m) {
       <div class="item-head">
         <div class="item-title">
           <span class="dot ${dotClass}"></span>
-          <div style="min-width: 0;">
+          <div class="item-titles">
             <div class="item-name" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</div>
             <div class="item-id">${escapeHtml(m.id)}</div>
           </div>
@@ -386,17 +386,17 @@ function engineCard(e) {
       <div class="item-head">
         <div class="item-title">
           <span class="dot ${dotClass}"></span>
-          <div style="min-width: 0;">
+          <div class="item-titles">
             <div class="item-name" title="${escapeHtml(e.name)}">${escapeHtml(e.name)}</div>
             <div class="item-id">${escapeHtml(e.id)}</div>
           </div>
         </div>
-        <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">${caps}</div>
+        <div class="cap-list">${caps}</div>
       </div>
       <div class="item-desc">${escapeHtml(e.description || "")}</div>
       <div class="item-meta">
         <span class="tag">命令 ${escapeHtml(e.command)}</span>
-        ${e.available ? `<span class="tag ok">已安装</span>` : `<span class="tag err">未找到可执行文件</span>`}
+        ${e.available ? `<span class="tag ok">已安装</span>` : `<span class="tag">未找到可执行文件</span>`}
         ${installMeta}
         ${e.shared ? `<span class="tag">共享进程</span>` : `<span class="tag">每模型一进程</span>`}
         <span class="tag">协议 ${escapeHtml(e.protocol)}</span>
@@ -549,7 +549,8 @@ function setOfflineNotice() {
 function switchTab(tab) {
   state.tab = tab;
   document.querySelectorAll(".tab").forEach((el) => el.classList.toggle("active", el.dataset.tab === tab));
-  document.querySelectorAll(".panel").forEach((el) => el.classList.toggle("hidden", el.id !== `panel-${tab}`));
+  // 只切换页签面板，别把状态条之类的 .panel 也一起藏了。
+  document.querySelectorAll(".tab-panel").forEach((el) => el.classList.toggle("hidden", el.id !== `panel-${tab}`));
   if (tab === "logs") refreshLogs();
 }
 

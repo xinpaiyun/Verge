@@ -9,55 +9,67 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <div class="logo"><img src="logo.svg" alt="Verge 临界" /></div>
-        <div class="brand-text">
-          <h1>Verge <span class="cn">临界</span></h1>
-          <p>本地模型统一调度台</p>
-        </div>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo"><img src="logo.svg" alt="" /></span>
+      <div class="brand-text">
+        <h1>Verge<span class="cn">临界</span></h1>
       </div>
-      <div class="topbar-actions">
-        <button class="api-chip" id="api-chip" title="点击复制统一 API 地址">
-          <span class="api-dot"></span>
-          <span class="api-label">统一 API</span>
-          <code id="api-base">连接中…</code>
-          <span class="copy-hint">复制</span>
-        </button>
-        <button class="btn ghost" id="btn-reload">重载配置</button>
-      </div>
-    </header>
+    </div>
+    <div class="topbar-actions">
+      <button class="api-chip" id="api-chip" title="点击复制统一 API 地址">
+        <span class="api-dot"></span>
+        <span class="api-label">统一 API</span>
+        <code id="api-base">连接中…</code>
+        <span class="copy-hint">复制</span>
+      </button>
+      <button class="btn" id="btn-reload">重载配置</button>
+    </div>
+  </header>
 
+  <div class="app">
     <div id="banner" class="banner hidden"></div>
 
     <main class="main">
-      <section class="hero">
-        <div class="card status-card">
-          <div class="card-head">
-            <span class="eyebrow">GPU 当前占用</span>
-            <span id="status-badge" class="badge">空闲</span>
-          </div>
-          <div id="running-body" class="running-body"></div>
-          <div id="queue-body" class="queue-body hidden"></div>
+      <div class="page-head">
+        <div>
+          <h1>本地模型控制台</h1>
+          <p class="small">统一调度各推理引擎 · 单卡独占 · 空闲自动释放</p>
         </div>
-        <div class="stats">
-          <div class="card stat">
-            <span class="eyebrow">显存预算</span>
-            <div class="stat-value" id="stat-vram">—</div>
-            <div class="stat-sub">单卡独占调度 · 超出预算拒绝加载</div>
-          </div>
-          <div class="card stat">
-            <span class="eyebrow">空闲自动释放</span>
-            <div class="stat-value" id="stat-idle">—</div>
-            <div class="stat-sub">无请求超时后自动释放 GPU</div>
-          </div>
-          <div class="card stat">
-            <span class="eyebrow">模型 / 引擎</span>
-            <div class="stat-value" id="stat-count">—</div>
-            <div class="stat-sub" id="stat-config">配置目录 —</div>
+      </div>
+
+      <section class="panel stats-strip">
+        <div class="stat">
+          <span class="label">GPU 当前占用</span>
+          <div id="status-badge" class="badge">空闲</div>
+          <div class="stat-sub">单卡独占调度</div>
+        </div>
+        <div class="stat">
+          <span class="label">显存预算</span>
+          <div class="stat-value" id="stat-vram">—</div>
+          <div class="stat-sub">超出预算拒绝加载</div>
+        </div>
+        <div class="stat">
+          <span class="label">空闲自动释放</span>
+          <div class="stat-value" id="stat-idle">—</div>
+          <div class="stat-sub">无请求超时后自动释放</div>
+        </div>
+        <div class="stat">
+          <span class="label">模型 / 引擎</span>
+          <div class="stat-value" id="stat-count">—</div>
+          <div class="stat-sub" id="stat-config">配置目录 —</div>
+        </div>
+      </section>
+
+      <section class="panel run-panel">
+        <div class="bar">
+          <div>
+            <h2>当前运行的引擎</h2>
+            <p class="small">收到推理请求时会自动切换并加载对应模型</p>
           </div>
         </div>
+        <div id="running-body" class="running-body"></div>
+        <div id="queue-body" class="queue-body hidden"></div>
       </section>
 
       <nav class="tabs" id="tabs">
@@ -66,13 +78,13 @@
         <button class="tab" data-tab="logs">运行日志</button>
       </nav>
 
-      <section class="panel" id="panel-models">
+      <section class="tab-panel hidden" id="panel-models">
         <div class="chips" id="cap-chips"></div>
         <div class="grid" id="models-grid"></div>
       </section>
 
-      <section class="panel hidden" id="panel-engines">
-        <div class="card install-dir-card">
+      <section class="tab-panel hidden" id="panel-engines">
+        <div class="install-dir-card">
           <div class="install-dir-row">
             <div class="install-dir-label">
               <span class="eyebrow">引擎安装目录</span>
@@ -88,8 +100,8 @@
         <div class="grid" id="engines-grid"></div>
       </section>
 
-      <section class="panel hidden" id="panel-logs">
-        <div class="card logs-card">
+      <section class="tab-panel panel hidden" id="panel-logs">
+        <div class="logs-card">
           <div class="logs-head">
             <span class="eyebrow" id="logs-model">当前引擎日志</span>
             <button class="btn ghost small" id="btn-logs-refresh">刷新</button>
