@@ -682,6 +682,38 @@ body {
   flex-shrink: 0;
 }
 
+/* ---------- 引擎安装进度 ---------- */
+.install-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 0 100%;
+  width: 100%;
+}
+
+.install-progress .progress {
+  flex: 1 1 auto;
+  min-width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.install-progress .progress > i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--blue));
+  transition: width 0.2s ease;
+}
+
+.install-progress .hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
 /* ---------- 日志 ---------- */
 .logs-card {
   padding: 14px 16px;

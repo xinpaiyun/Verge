@@ -317,15 +317,64 @@ function renderModels() {
     : `<div class="empty">没有符合条件的模型</div>`;
 }
 
+const INSTALL_PHASES = {
+  idle: "待安装",
+  downloading: "下载中",
+  verifying: "校验中",
+  extracting: "解压中",
+  done: "已安装",
+  failed: "安装失败",
+};
+
+const ACTIVE_PHASES = ["downloading", "verifying", "extracting"];
+
+function formatBytes(n) {
+  const v = Number(n) || 0;
+  if (v <= 0) return "—";
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KiB`;
+  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MiB`;
+  return `${(v / 1024 / 1024 / 1024).toFixed(2)} GiB`;
+}
+
 function engineCard(e) {
   const caps = (e.capabilities || [])
     .map((c) => `<span class="cap-tag cap-${escapeHtml(c)}">${escapeHtml(CAP_LABELS[c] || c)}</span>`)
     .join("");
   const cls = ["item", e.running ? "running" : "", e.available ? "" : "disabled"].join(" ").trim();
   const dotClass = e.running ? "running" : e.available ? "" : "error";
-  const action = e.running
-    ? `<button class="btn danger small" data-action="stop-engine" data-engine="${escapeHtml(e.id)}">停止引擎</button>`
-    : "";
+  const actions = [];
+  if (e.running) {
+    actions.push(`<button class="btn danger small" data-action="stop-engine" data-engine="${escapeHtml(e.id)}">停止引擎</button>`);
+  }
+  const inst = e.install;
+  let installMeta = "";
+  if (inst) {
+    if (!inst.supported) {
+      installMeta = `<span class="tag">当前平台不支持一键安装</span>`;
+    } else if (ACTIVE_PHASES.includes(inst.phase)) {
+      const pct = inst.total ? Math.min(100, Math.round((inst.downloaded / inst.total) * 100)) : 0;
+      installMeta = `
+        <div class="install-progress">
+          <div class="progress"><i style="width:${pct}%"></i></div>
+          <span class="hint">${escapeHtml(INSTALL_PHASES[inst.phase] || inst.phase)} ${pct}% · ${formatBytes(inst.downloaded)} / ${formatBytes(inst.total)}</span>
+        </div>`;
+    } else if (inst.phase === "failed") {
+      installMeta = `<span class="tag err">安装失败</span>`;
+    } else if (inst.installed) {
+      installMeta = `<span class="tag ok">已安装 ${escapeHtml(inst.installed_version || "")}</span>`;
+    } else {
+      installMeta = `<span class="tag">未安装</span>`;
+    }
+    if (inst.supported && !ACTIVE_PHASES.includes(inst.phase)) {
+      const label = inst.installed ? "重新安装" : "安装";
+      const title = inst.notes ? ` title="${escapeHtml(inst.notes)}"` : "";
+      actions.push(`<button class="btn small" data-action="install-engine" data-engine="${escapeHtml(e.id)}"${title}>${label}</button>`);
+    }
+  }
+  const hint = inst && inst.phase === "failed" && inst.error
+    ? inst.error
+    : (e.resolved_command || e.command);
   return `
     <div class="${cls}">
       <div class="item-head">
@@ -342,13 +391,14 @@ function engineCard(e) {
       <div class="item-meta">
         <span class="tag">命令 ${escapeHtml(e.command)}</span>
         ${e.available ? `<span class="tag ok">已安装</span>` : `<span class="tag err">未找到可执行文件</span>`}
+        ${installMeta}
         ${e.shared ? `<span class="tag">共享进程</span>` : `<span class="tag">每模型一进程</span>`}
         <span class="tag">协议 ${escapeHtml(e.protocol)}</span>
         ${e.running ? `<span class="tag ok">运行中</span>` : ""}
       </div>
       <div class="item-foot">
-        <span class="hint" title="${escapeHtml(e.resolved_command || e.command)}">${escapeHtml(e.resolved_command || e.command)}</span>
-        <div class="actions">${action}</div>
+        <span class="hint" title="${escapeHtml(hint)}">${escapeHtml(hint)}</span>
+        <div class="actions">${actions.join("")}</div>
       </div>
     </div>`;
 }
@@ -395,6 +445,22 @@ async function runAction(btn) {
     }
     return;
   }
+  if (action === "install-engine") {
+    const id = btn.dataset.engine;
+    btn.disabled = true;
+    try {
+      await api(`/api/engines/${encodeURIComponent(id)}/install`, {
+        method: "POST",
+        body: JSON.stringify({ force: false }),
+      });
+      toast("已开始下载安装包，进度见下方", "success");
+    } catch (err) {
+      toast(`安装失败：${err.message}`, "error");
+    } finally {
+      await refreshAll();
+    }
+    return;
+  }
   if (action === "cancel-wait") {
     const id = btn.dataset.waiter;
     btn.disabled = true;
@@ -419,8 +485,8 @@ function subscribeEvents() {
     return;
   }
   source.onmessage = () => scheduleRefresh();
-  // 服务端推送的是具名事件（status / running / queue），onmessage 不会触发，需要单独监听。
-  ["status", "running", "queue"].forEach((name) => {
+  // 服务端推送的是具名事件（status / running / queue / install），onmessage 不会触发，需要单独监听。
+  ["status", "running", "queue", "install"].forEach((name) => {
     source.addEventListener(name, () => scheduleRefresh());
   });
   source.onerror = () => {
@@ -498,6 +564,13 @@ async function boot() {
   // 轮询作为兜底：事件流断线时仍能刷新状态。
   setInterval(refreshAll, 4000);
   setInterval(refreshLogs, 2000);
+  // 安装进行中时加快刷新，让进度条动起来。
+  setInterval(() => {
+    const busy = state.engines.some(
+      (e) => e.install && ACTIVE_PHASES.includes(e.install.phase)
+    );
+    if (busy) refreshAll();
+  }, 1000);
 }
 
 boot();
