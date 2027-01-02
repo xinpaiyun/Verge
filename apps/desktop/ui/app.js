@@ -611,6 +611,8 @@ async function boot() {
   $("api-base").textContent = state.apiBase;
   bindEvents();
   await refreshAll();
+  // 归一化一次页签状态，保证默认页签的面板是显示的。
+  switchTab(state.tab);
   subscribeEvents();
   // 轮询作为兜底：事件流断线时仍能刷新状态。
   setInterval(refreshAll, 4000);

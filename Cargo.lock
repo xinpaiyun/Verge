@@ -3987,7 +3987,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "verge-core"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -4010,7 +4010,7 @@ dependencies = [
 
 [[package]]
 name = "verge-desktop"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4024,7 +4024,7 @@ dependencies = [
 
 [[package]]
 name = "verged"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "tokio",
  "tracing",

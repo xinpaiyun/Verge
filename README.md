@@ -276,6 +276,9 @@ apps/desktop/       Tauri 桌面端
   ui/               控制台界面（原生 HTML/JS/CSS）
 ```
 
+控制台的设计令牌（中性灰底 + 强调色 + 4pt 间距栅格）参考了 Strata 的界面，
+字形用 Outfit（SIL OFL 1.1，许可证在 `apps/desktop/ui/fonts/OFL.txt`）。
+
 ## 已知限制
 
 - 一键安装目前只支持 `zip` 归档和单个可执行文件（`raw`）；Strata 的 Linux / macOS
