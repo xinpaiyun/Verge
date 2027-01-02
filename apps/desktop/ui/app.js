@@ -430,7 +430,7 @@ function renderInstallDir() {
     .filter((e) => e.install && e.install.supported && !e.install.installed)
     .map((e) => `${e.name} ${formatBytes(e.install.size || 0)}`);
   const parts = [`当前目录 ${state.installRoot || "—"}`];
-  parts.push(`已占用 ${formatBytes(state.totalDiskBytes)}`);
+  parts.push(`已占用 ${state.totalDiskBytes ? formatBytes(state.totalDiskBytes) : "0 B"}`);
   if (installed.length) {
     parts.push(
       `已安装 ${installed.length} 个：` +
