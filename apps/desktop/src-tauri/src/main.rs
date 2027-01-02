@@ -72,6 +72,8 @@ fn main() {
 
     let app = tauri::Builder::default()
         .manage(ApiBase(base))
+        // 引擎安装目录用系统原生文件夹选择器来挑
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![api_base])
         .build(tauri::generate_context!())
         .expect("构建桌面应用失败");

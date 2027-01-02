@@ -417,11 +417,36 @@ function renderEngines() {
     : `<div class="empty">暂无引擎配置</div>`;
 }
 
-/// 安装目录：显示当前路径与占用空间，并允许改到别的磁盘。
+/// 弹出系统原生的文件夹选择器，返回选中的路径；取消返回 null。
+async function pickDirectory() {
+  const tauri = window.__TAURI__;
+  if (!tauri || !tauri.core || typeof tauri.core.invoke !== "function") {
+    throw new Error("只有桌面端支持选择目录");
+  }
+  const options = { directory: true, multiple: false, title: "选择引擎安装目录" };
+  // 尽量把对话框开在当前安装目录上
+  if (state.installRoot) options.defaultPath = state.installRoot;
+  const picked = await tauri.core.invoke("plugin:dialog|open", { options });
+  if (Array.isArray(picked)) return picked[0] || null;
+  return picked || null;
+}
+
+/// 把安装目录写回配置（空字符串表示恢复默认）。
+async function saveInstallDir(value) {
+  const data = await api("/api/settings", {
+    method: "POST",
+    body: JSON.stringify({ install_dir: value }),
+  });
+  toast(value ? `安装目录已改为 ${data.install_root}` : `安装目录已恢复默认（${data.install_root}）`, "success");
+  await refreshAll();
+}
+
+/// 安装目录：显示当前路径与占用空间，并用系统文件夹选择器换一个目录。
 function renderInstallDir() {
-  const input = $("install-dir-input");
-  if (input && document.activeElement !== input) {
-    input.value = state.installDir || "";
+  const path = $("install-dir-path");
+  if (path) {
+    path.textContent = state.installRoot || "—";
+    path.title = state.installRoot || "";
   }
   const usage = $("install-dir-usage");
   if (!usage) return;
@@ -596,22 +621,21 @@ function bindEvents() {
       toast(`重载失败：${err.message}`, "error");
     }
   });
-  $("btn-install-dir-save").addEventListener("click", async () => {
-    const input = $("install-dir-input");
-    const value = (input.value || "").trim();
+  $("btn-install-dir-pick").addEventListener("click", async () => {
     try {
-      const data = await api("/api/settings", {
-        method: "POST",
-        body: JSON.stringify({ install_dir: value }),
-      });
-      toast(`安装目录已改为 ${data.install_root}`, "success");
-      await refreshAll();
+      const picked = await pickDirectory();
+      if (!picked) return;
+      await saveInstallDir(picked);
     } catch (err) {
-      toast(`保存失败：${err.message}`, "error");
+      toast(`选择目录失败：${err.message}`, "error");
     }
   });
-  $("install-dir-input").addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") $("btn-install-dir-save").click();
+  $("btn-install-dir-reset").addEventListener("click", async () => {
+    try {
+      await saveInstallDir("");
+    } catch (err) {
+      toast(`恢复默认失败：${err.message}`, "error");
+    }
   });
   $("btn-logs-refresh").addEventListener("click", refreshLogs);
   $("api-chip").addEventListener("click", async () => {

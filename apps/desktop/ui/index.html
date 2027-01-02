@@ -114,8 +114,9 @@
               <span class="stat-sub">安装包下载、解压后的引擎都放在这里，可以改到别的磁盘；改目录只影响之后新装的引擎，已经装好的不会自动搬走。</span>
             </div>
             <div class="install-dir-controls">
-              <input id="install-dir-input" class="text-input" spellcheck="false" autocomplete="off" placeholder="留空则用配置目录下的 managed" />
-              <button class="btn small" id="btn-install-dir-save">保存</button>
+              <code class="install-dir-path" id="install-dir-path">—</code>
+              <button class="btn small" id="btn-install-dir-pick">选择目录…</button>
+              <button class="btn small ghost" id="btn-install-dir-reset" title="改回配置目录下的 managed">用默认</button>
             </div>
           </div>
           <div class="stat-sub" id="install-dir-usage"></div>

@@ -1072,29 +1072,20 @@ a {
   justify-content: flex-end;
 }
 
-.text-input {
+.install-dir-path {
   flex: 1 1 auto;
-  min-width: 220px;
-  max-width: 520px;
-  height: 34px;
-  padding: 0 12px;
+  min-width: 0;
+  max-width: 420px;
+  padding: 7px 10px;
   border-radius: var(--r-md);
   border: 1px solid var(--line);
   background: var(--surface-2);
-  color: var(--ink);
+  color: var(--ink-soft);
   font-family: var(--font-mono);
-  font-size: var(--fs-sm);
-  outline: none;
-  transition: border-color var(--dur), box-shadow var(--dur);
-}
-
-.text-input::placeholder {
-  color: var(--ink-muted);
-}
-
-.text-input:focus {
-  border-color: var(--info);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 20%, transparent);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #install-dir-usage {
