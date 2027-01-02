@@ -27,12 +27,90 @@ pub const DEFAULT_ENGINE_FILES: &[(&str, &str)] = &[
 
 pub const DEFAULT_MODELS_TOML: &str = include_str!("../defaults/models.toml");
 
+/// 旧版默认引擎模板里的标记。看到它就说明文件还是没动过的模板，可以安全升级。
+const LEGACY_TEMPLATE_MARK: &str = "参考模板";
+
+/// 记录每个默认引擎文件被释放时的哈希，用来判断用户有没有改过它。
+/// 值为 `custom` 表示这个文件被用户改过，之后不再自动升级。
+const SEED_STATE_FILE: &str = ".defaults.json";
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    format!("{:x}", hasher.finalize())
+}
+
+/// 首次启动时释放默认配置。
+///
+/// - 缺失的默认引擎文件会被补上。
+/// - 仍然是旧版模板（带「参考模板」标记）或用户没改过的文件，会自动升级到新版模板。
+/// - 用户自己改过的文件保持原样，不会被覆盖。
+pub fn seed_defaults(dir: &Path) -> Result<()> {
+    let engines_dir = dir.join("engines");
+    std::fs::create_dir_all(&engines_dir)
+        .with_context(|| format!("创建配置目录失败: {}", engines_dir.display()))?;
+    let state_path = engines_dir.join(SEED_STATE_FILE);
+    let mut state: HashMap<String, String> = std::fs::read_to_string(&state_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut state_changed = false;
+
+    for (name, content) in DEFAULT_ENGINE_FILES {
+        let path = engines_dir.join(name);
+        let new_hash = sha256_hex(content.as_bytes());
+        let mut next_state = new_hash.clone();
+        match std::fs::read_to_string(&path) {
+            Err(_) => {
+                std::fs::write(&path, content)
+                    .with_context(|| format!("写入默认引擎配置失败: {name}"))?;
+            }
+            Ok(existing) => {
+                let current_hash = sha256_hex(existing.as_bytes());
+                if current_hash != new_hash {
+                    let untouched = state.get(*name) == Some(&current_hash)
+                        || existing.contains(LEGACY_TEMPLATE_MARK);
+                    if untouched {
+                        std::fs::write(&path, content)
+                            .with_context(|| format!("升级默认引擎配置失败: {name}"))?;
+                        tracing::info!(target: "config", "默认引擎配置已升级: {name}");
+                    } else {
+                        // 用户改过这份配置，之后不再自动覆盖。
+                        next_state = "custom".to_string();
+                    }
+                }
+            }
+        }
+        if state.get(*name) != Some(&next_state) {
+            state.insert((*name).to_string(), next_state);
+            state_changed = true;
+        }
+    }
+    if state_changed {
+        if let Ok(text) = serde_json::to_string_pretty(&state) {
+            let _ = std::fs::write(&state_path, text);
+        }
+    }
+
+    let models_path = dir.join("models.toml");
+    if !models_path.exists() {
+        std::fs::write(&models_path, DEFAULT_MODELS_TOML)
+            .with_context(|| "写入默认 models.toml 失败")?;
+    }
+    Ok(())
+}
+
 /// 内存中的引擎 + 模型清单。
 #[derive(Debug, Clone)]
 pub struct Catalog {
     pub engines: Vec<EngineSpec>,
     pub models: Vec<ModelSpec>,
     pub settings: Settings,
+    /// 配置文件所在目录。
+    pub config_dir: PathBuf,
+    /// Verge 托管的引擎安装目录（<配置目录>/managed）。
+    pub managed_root: PathBuf,
     engine_index: HashMap<String, usize>,
     model_index: HashMap<String, usize>,
     alias_index: HashMap<String, usize>,
@@ -41,6 +119,22 @@ pub struct Catalog {
 impl Catalog {
     pub fn engine(&self, id: &str) -> Option<&EngineSpec> {
         self.engine_index.get(id).map(|i| &self.engines[*i])
+    }
+
+    /// 解析引擎可执行文件：优先 Verge 托管目录，其次系统 PATH。
+    pub fn resolve_command(&self, engine: &EngineSpec) -> Option<PathBuf> {
+        crate::engineinstall::resolve_binary(&self.config_dir, engine)
+    }
+
+    /// 引擎是否可用（托管目录或 PATH 里能找到可执行文件，且工作目录存在）。
+    pub fn engine_available(&self, engine: &EngineSpec) -> bool {
+        if self.resolve_command(engine).is_none() {
+            return false;
+        }
+        if let Some(cwd) = engine.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return expand_tilde(cwd).is_dir();
+        }
+        true
     }
 
     pub fn model(&self, id_or_alias: &str) -> Option<&ModelSpec> {
@@ -75,28 +169,6 @@ impl Catalog {
             .or(engine.idle_timeout_secs)
             .unwrap_or(self.settings.idle_timeout_secs)
     }
-}
-
-/// 首次启动时释放默认配置；已存在的文件不会被覆盖。
-pub fn seed_defaults(dir: &Path) -> Result<()> {
-    let engines_dir = dir.join("engines");
-    std::fs::create_dir_all(&engines_dir)
-        .with_context(|| format!("创建配置目录失败: {}", engines_dir.display()))?;
-    let has_engines = std::fs::read_dir(&engines_dir)
-        .map(|mut it| it.next().is_some())
-        .unwrap_or(false);
-    if !has_engines {
-        for (name, content) in DEFAULT_ENGINE_FILES {
-            std::fs::write(engines_dir.join(name), content)
-                .with_context(|| format!("写入默认引擎配置失败: {name}"))?;
-        }
-    }
-    let models_path = dir.join("models.toml");
-    if !models_path.exists() {
-        std::fs::write(&models_path, DEFAULT_MODELS_TOML)
-            .with_context(|| "写入默认 models.toml 失败")?;
-    }
-    Ok(())
 }
 
 pub fn load_catalog(dir: &Path) -> Result<Catalog> {
@@ -140,6 +212,8 @@ pub fn load_catalog(dir: &Path) -> Result<Catalog> {
         engines,
         models: models_file.models,
         settings: models_file.settings,
+        config_dir: dir.to_path_buf(),
+        managed_root: crate::engineinstall::managed_root(dir),
         engine_index,
         model_index,
         alias_index,
@@ -222,13 +296,56 @@ pub fn model_file_ready(model: &ModelSpec) -> bool {
     expand_tilde(&model.path).exists()
 }
 
-/// 引擎是否已安装：可执行文件存在且工作目录（若配置）存在。
-pub fn engine_available(engine: &EngineSpec) -> bool {
-    if find_command(&engine.command).is_none() {
-        return false;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 旧模板会升级而用户改过的文件不动() {
+        let dir = std::env::temp_dir().join(format!("verge-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("engines")).unwrap();
+        // 模拟旧版释放的模板
+        std::fs::write(
+            dir.join("engines/strata.toml"),
+            "# Strata：文本推理引擎（参考模板，请把 command / args 改成实际启动方式）\nid = \"strata\"\nname = \"Strata\"\n",
+        )
+        .unwrap();
+        // 用户自己改过的配置
+        std::fs::write(
+            dir.join("engines/tela.toml"),
+            "id = \"tela\"\nname = \"我的 Tela\"\ncommand = \"my-tela\"\n",
+        )
+        .unwrap();
+
+        seed_defaults(&dir).unwrap();
+
+        let strata = std::fs::read_to_string(dir.join("engines/strata.toml")).unwrap();
+        assert!(strata.contains("[install]"), "旧模板应被升级到新版");
+        let tela = std::fs::read_to_string(dir.join("engines/tela.toml")).unwrap();
+        assert!(tela.contains("我的 Tela"), "用户改过的文件不能被覆盖");
+        assert!(!tela.contains("[install]"), "用户改过的文件不能被覆盖");
+
+        // 再跑一次也不能动用户的文件。
+        seed_defaults(&dir).unwrap();
+        let tela = std::fs::read_to_string(dir.join("engines/tela.toml")).unwrap();
+        assert!(tela.contains("我的 Tela"), "重复释放也不能覆盖用户配置");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
-    if let Some(cwd) = engine.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        return expand_tilde(cwd).is_dir();
+
+    #[test]
+    fn 缺失的默认引擎文件会被补上() {
+        let dir = std::env::temp_dir().join(format!("verge-seed2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        seed_defaults(&dir).unwrap();
+        for (name, _) in DEFAULT_ENGINE_FILES {
+            assert!(
+                dir.join("engines").join(name).is_file(),
+                "默认引擎文件应被释放: {name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
-    true
 }

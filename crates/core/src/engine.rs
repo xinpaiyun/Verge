@@ -1,4 +1,4 @@
-use crate::config::{expand_tilde, find_command, Catalog};
+use crate::config::{expand_tilde, Catalog};
 use crate::logbuf::LogBuffer;
 use crate::types::{EngineSpec, ModelSpec};
 use std::collections::BTreeMap;
@@ -75,6 +75,8 @@ struct RenderCtx {
     model_name: String,
     model_path: String,
     model_dir: String,
+    /// 引擎的托管安装目录（<配置目录>/managed/<引擎 id>）。
+    install_dir: String,
     params: BTreeMap<String, String>,
 }
 
@@ -93,6 +95,7 @@ fn render(template: &str, ctx: &RenderCtx) -> String {
                 "model_name" => Some(ctx.model_name.clone()),
                 "model_path" => Some(ctx.model_path.clone()),
                 "model_dir" => Some(ctx.model_dir.clone()),
+                "install_dir" => Some(ctx.install_dir.clone()),
                 other => other
                     .strip_prefix("param.")
                     .map(|k| ctx.params.get(k).cloned().unwrap_or_default()),
@@ -115,11 +118,74 @@ fn render(template: &str, ctx: &RenderCtx) -> String {
     out
 }
 
+/// 组装模板上下文（启动前检查与真正启动共用一份逻辑）。
+fn build_ctx(
+    catalog: &Catalog,
+    model: &ModelSpec,
+    engine: &EngineSpec,
+    port: u16,
+) -> Result<RenderCtx, String> {
+    let model_path = if model.path.trim().is_empty() {
+        String::new()
+    } else {
+        let p = expand_tilde(&model.path);
+        if !p.exists() {
+            return Err(format!("模型文件不存在：{}", p.display()));
+        }
+        p.display().to_string()
+    };
+    let model_dir = if model_path.is_empty() {
+        String::new()
+    } else {
+        PathBuf::from(&model_path)
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    };
+    let mut params = engine.default_params.clone();
+    for (k, v) in &model.params {
+        params.insert(k.clone(), v.clone());
+    }
+    Ok(RenderCtx {
+        host: engine.host.clone(),
+        port,
+        model_id: model.id.clone(),
+        model_name: model.name.clone(),
+        model_path,
+        model_dir,
+        install_dir: crate::engineinstall::engine_dir(&catalog.config_dir, &engine.id)
+            .display()
+            .to_string(),
+        params,
+    })
+}
+
 fn free_port() -> std::io::Result<u16> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     drop(listener);
     Ok(port)
+}
+
+/// 构造启动命令。Windows 上 .cmd / .bat 不能直接 CreateProcess，
+/// 得交给 cmd.exe 解释执行。
+fn spawn_command(bin: &std::path::Path) -> Command {
+    #[cfg(windows)]
+    {
+        let is_script = bin
+            .extension()
+            .map(|e| {
+                let e = e.to_string_lossy().to_lowercase();
+                e == "cmd" || e == "bat"
+            })
+            .unwrap_or(false);
+        if is_script {
+            let mut cmd = Command::new("cmd.exe");
+            cmd.arg("/C").arg(bin);
+            return cmd;
+        }
+    }
+    Command::new(bin)
 }
 
 /// 启动前的轻量检查：显存预算、可执行文件、模型文件与工作目录。
@@ -132,20 +198,15 @@ pub fn precheck(catalog: &Catalog, model: &ModelSpec, engine: &EngineSpec) -> Re
             model.name, model.vram_mb, settings.vram_budget_mb
         ));
     }
-    if find_command(&engine.command).is_none() {
+    if catalog.resolve_command(engine).is_none() {
         return Err(format!(
             "未找到引擎 {} 的可执行文件 `{}`，请先安装或在引擎配置中修改 command",
             engine.name, engine.command
         ));
     }
-    if !model.path.trim().is_empty() {
-        let p = expand_tilde(&model.path);
-        if !p.exists() {
-            return Err(format!("模型文件不存在：{}", p.display()));
-        }
-    }
+    let ctx = build_ctx(catalog, model, engine, 0)?;
     if let Some(cwd) = engine.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let p = expand_tilde(cwd);
+        let p = expand_tilde(&render(cwd, &ctx));
         if !p.is_dir() {
             return Err(format!("引擎工作目录不存在：{}", p.display()));
         }
@@ -166,45 +227,15 @@ pub async fn start_instance(
             model.name, model.vram_mb, settings.vram_budget_mb
         ));
     }
-    let bin = find_command(&engine.command).ok_or_else(|| {
+    let bin = catalog.resolve_command(engine).ok_or_else(|| {
         format!(
             "未找到引擎 {} 的可执行文件 `{}`，请先安装或在引擎配置中修改 command",
             engine.name, engine.command
         )
     })?;
 
-    let model_path = if model.path.trim().is_empty() {
-        String::new()
-    } else {
-        let p = expand_tilde(&model.path);
-        if !p.exists() {
-            return Err(format!("模型文件不存在：{}", p.display()));
-        }
-        p.display().to_string()
-    };
-    let model_dir = if model_path.is_empty() {
-        String::new()
-    } else {
-        PathBuf::from(&model_path)
-            .parent()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
-    };
-
     let port = free_port().map_err(|e| format!("分配本地端口失败：{e}"))?;
-    let mut params = engine.default_params.clone();
-    for (k, v) in &model.params {
-        params.insert(k.clone(), v.clone());
-    }
-    let ctx = RenderCtx {
-        host: engine.host.clone(),
-        port,
-        model_id: model.id.clone(),
-        model_name: model.name.clone(),
-        model_path,
-        model_dir,
-        params,
-    };
+    let ctx = build_ctx(catalog, model, engine, port)?;
 
     let args: Vec<String> = engine
         .args
@@ -238,7 +269,7 @@ pub async fn start_instance(
     ));
     tracing::info!(target: "engine", "启动 {} -> {} {}", engine.id, bin.display(), args.join(" "));
 
-    let mut cmd = Command::new(&bin);
+    let mut cmd = spawn_command(&bin);
     cmd.args(&args)
         .envs(&envs)
         .stdin(Stdio::null())

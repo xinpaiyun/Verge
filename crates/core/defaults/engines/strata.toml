@@ -1,11 +1,25 @@
-# Strata：文本推理引擎（参考模板，请把 command / args 改成实际启动方式）
+# Strata：本地文本推理引擎（Qwen4-35B / Mistral NemoChonk 等 GGUF）
+# 官方文档：https://github.com/Niko1221/Strata
 id = "strata"
 name = "Strata"
-description = "文本推理引擎（参考模板，请按实际 CLI 调整）"
+description = "本地文本推理引擎，支持 Qwen4 / Mistral 等 GGUF 模型，接口兼容 OpenAI"
 capabilities = ["text"]
 protocol = "openai"
 command = "strata"
-args = ["--model", "{model_path}", "--host", "{host}", "--port", "{port}"]
-health_path = "/health"
-ready_timeout_secs = 120
-idle_timeout_secs = 180
+args = ["launch", "--model-path", "{model_path}", "--access", "local", "--port", "{port}", "--yes", "--no-tui"]
+cwd = "{install_dir}"
+health_path = "/v1/models"
+ready_timeout_secs = 180
+idle_timeout_secs = 300
+
+[install]
+version = "0.1.101"
+binary = "bin/strata.cmd"
+notes = "来自 GitHub 发行版 strata-control 压缩包，下载后校验 SHA256 再解压到 Verge 托管目录。Linux / macOS 的发行包是 tar.gz，暂未提供一键安装。"
+
+[install.platforms.windows-x86_64]
+repo = "Niko1221/Strata"
+tag = "v0.2.49"
+asset = "strata-control-{version}-windows-x86_64.zip"
+sha256 = "87fcadd82587b9bed9c2e545f2b4bb9603f27fa854128781a3ca889fc933f4e5"
+size = 64590380

@@ -1,5 +1,6 @@
-use crate::config::{engine_available, find_command, model_file_ready};
-use crate::scheduler::{Lease, Scheduler, SchedulerError};
+use crate::config::model_file_ready;
+use crate::engineinstall::{read_installed, InstallManager, InstallState};
+use crate::scheduler::{Lease, Scheduler, SchedulerError, SchedulerEvent};
 use crate::types::{Capability, EngineSpec, ModelSpec};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -18,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, SystemTime};
+use tokio::sync::broadcast::error::RecvError;
 use tower_http::cors::{Any, CorsLayer};
 
 pub struct AppState {
@@ -26,6 +28,8 @@ pub struct AppState {
     pub started_at: SystemTime,
     pub api_port: u16,
     pub client: reqwest::Client,
+    /// 引擎一键安装管理器。
+    pub installs: Arc<InstallManager>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -42,6 +46,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/models/{id}/load", post(load_model))
         .route("/api/models/{id}/unload", post(unload_model))
         .route("/api/engines/{id}/stop", post(stop_engine))
+        .route("/api/engines/{id}/install", post(install_engine))
         .route("/api/logs", get(api_logs))
         .route("/api/reload", post(reload_config))
         .route("/api/queue", get(api_queue))
@@ -133,11 +138,12 @@ async fn cancel_queue_item(
     }
 }
 
-/// 调度状态事件流（SSE）：运行中模型变化、加载状态、等待队列变化。
+/// 调度状态事件流（SSE）：运行中模型变化、加载状态、等待队列变化、引擎安装进度。
 async fn api_events(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.scheduler.subscribe();
+    let irx = state.installs.subscribe();
     let first = Event::default().event("status").data(
         json!({
             "kind": "status",
@@ -148,27 +154,70 @@ async fn api_events(
         .to_string(),
     );
     let stream = futures_util::stream::iter(vec![Ok(first)]).chain(futures_util::stream::unfold(
-        rx,
-        |mut rx| async move {
+        (Some(rx), Some(irx)),
+        |(mut rx, mut irx)| async move {
             loop {
-                match rx.recv().await {
-                    Ok(ev) => {
-                        let kind = match &ev {
-                            crate::scheduler::SchedulerEvent::Running { .. } => "running",
-                            crate::scheduler::SchedulerEvent::Queue { .. } => "queue",
-                        };
-                        let data = serde_json::to_string(&ev).unwrap_or_default();
-                        let event = Event::default().event(kind).data(data);
-                        return Some((Ok(event), rx));
+                tokio::select! {
+                    ev = recv_sched(&mut rx) => {
+                        match ev {
+                            Some(Ok(ev)) => {
+                                let kind = match &ev {
+                                    SchedulerEvent::Running { .. } => "running",
+                                    SchedulerEvent::Queue { .. } => "queue",
+                                };
+                                let data = serde_json::to_string(&ev).unwrap_or_default();
+                                let event = Event::default().event(kind).data(data);
+                                return Some((Ok(event), (rx, irx)));
+                            }
+                            // 消费过慢导致丢事件：继续等下一条，状态查询接口始终可拿到全量。
+                            Some(Err(RecvError::Lagged(_))) => continue,
+                            Some(Err(RecvError::Closed)) => rx = None,
+                            None => {}
+                        }
+                        if rx.is_none() && irx.is_none() {
+                            return None;
+                        }
                     }
-                    // 消费过慢导致丢事件：继续等下一条，状态查询接口始终可拿到全量。
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    iev = recv_install(&mut irx) => {
+                        match iev {
+                            Some(Ok(ev)) => {
+                                let data = serde_json::to_string(&ev).unwrap_or_default();
+                                let event = Event::default().event("install").data(data);
+                                return Some((Ok(event), (rx, irx)));
+                            }
+                            Some(Err(RecvError::Lagged(_))) => continue,
+                            Some(Err(RecvError::Closed)) => irx = None,
+                            None => {}
+                        }
+                        if rx.is_none() && irx.is_none() {
+                            return None;
+                        }
+                    }
                 }
             }
         },
     ));
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// 等待下一条调度事件；通道关闭后返回 None。
+async fn recv_sched(
+    rx: &mut Option<tokio::sync::broadcast::Receiver<SchedulerEvent>>,
+) -> Option<Result<SchedulerEvent, RecvError>> {
+    match rx {
+        Some(r) => Some(r.recv().await),
+        None => std::future::pending().await,
+    }
+}
+
+/// 等待下一条安装事件；通道关闭后返回 None。
+async fn recv_install(
+    rx: &mut Option<tokio::sync::broadcast::Receiver<crate::engineinstall::InstallEvent>>,
+) -> Option<Result<crate::engineinstall::InstallEvent, RecvError>> {
+    match rx {
+        Some(r) => Some(r.recv().await),
+        None => std::future::pending().await,
+    }
 }
 
 #[derive(Serialize)]
@@ -197,7 +246,7 @@ async fn api_models(State(state): State<Arc<AppState>>) -> Json<serde_json::Valu
             ModelView {
                 spec: m,
                 engine_name: engine.map(|e| e.name.clone()).unwrap_or_else(|| m.engine.clone()),
-                engine_available: engine.map(engine_available).unwrap_or(false),
+                engine_available: engine.map(|e| catalog.engine_available(e)).unwrap_or(false),
                 file_ready: model_file_ready(m),
                 running: running.as_ref().map(|r| r.key == key).unwrap_or(false),
                 loading: loading.as_deref() == Some(m.id.as_str()),
@@ -214,6 +263,67 @@ struct EngineView<'a> {
     available: bool,
     resolved_command: Option<String>,
     running: bool,
+    install: Option<InstallView>,
+}
+
+/// 引擎的安装信息（是否支持一键安装、装了什么版本、进度如何）。
+#[derive(Serialize)]
+struct InstallView {
+    /// 该引擎是否配置了安装来源。
+    supported: bool,
+    /// 是否已经装过。
+    installed: bool,
+    /// 已安装的版本。
+    installed_version: Option<String>,
+    /// 安装时间。
+    installed_at: Option<String>,
+    /// 安装目录。
+    path: Option<String>,
+    /// 目标版本（TOML 里配置的版本）。
+    target_version: Option<String>,
+    /// 下载地址。
+    source: Option<String>,
+    /// 归档大小（字节）。
+    size: Option<u64>,
+    /// 安装说明。
+    notes: Option<String>,
+    /// 当前阶段：idle / downloading / verifying / extracting / done / failed。
+    phase: String,
+    /// 已下载字节。
+    downloaded: u64,
+    /// 归档总大小。
+    total: u64,
+    /// 失败原因。
+    error: Option<String>,
+    /// 是否正在安装。
+    running: bool,
+}
+
+fn build_install_view(state: &AppState, engine: &EngineSpec) -> Option<InstallView> {
+    let spec = engine.install.as_ref()?;
+    let installed = read_installed(&state.config_dir, engine);
+    let st: InstallState = state.installs.state(&engine.id);
+    let resolved = spec.resolve();
+    Some(InstallView {
+        supported: resolved.is_some(),
+        installed: installed.is_some(),
+        installed_version: installed.as_ref().map(|i| i.version.clone()),
+        installed_at: installed.as_ref().map(|i| i.installed_at.clone()),
+        path: installed.as_ref().map(|_| {
+            crate::engineinstall::engine_dir(&state.config_dir, &engine.id)
+                .display()
+                .to_string()
+        }),
+        target_version: resolved.as_ref().map(|r| r.version.clone()),
+        source: resolved.as_ref().map(|r| r.url.clone()),
+        size: resolved.as_ref().and_then(|r| r.size),
+        notes: spec.notes.clone(),
+        phase: st.phase().to_string(),
+        downloaded: st.downloaded(),
+        total: st.total(),
+        error: st.error().map(|s| s.to_string()),
+        running: state.installs.is_running(&engine.id),
+    })
 }
 
 async fn api_engines(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -224,12 +334,85 @@ async fn api_engines(State(state): State<Arc<AppState>>) -> Json<serde_json::Val
         .iter()
         .map(|e| EngineView {
             spec: e,
-            available: engine_available(e),
-            resolved_command: find_command(&e.command).map(|p| p.display().to_string()),
+            available: catalog.engine_available(e),
+            resolved_command: catalog.resolve_command(e).map(|p| p.display().to_string()),
             running: running.as_ref().map(|r| r.engine_id == e.id).unwrap_or(false),
+            install: build_install_view(&state, e),
         })
         .collect();
     Json(json!({ "engines": engines }))
+}
+
+/// 一键安装引擎的请求体。
+#[derive(serde::Deserialize, Default)]
+struct InstallRequest {
+    /// 版本相同时也强制重新下载。
+    #[serde(default)]
+    force: bool,
+}
+
+async fn install_engine(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Option<Json<InstallRequest>>,
+) -> Response {
+    let catalog = state.scheduler.catalog().await;
+    let Some(engine) = catalog.engine(&id).cloned() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("引擎 {id} 不存在"), "code": "engine_not_found" })),
+        )
+            .into_response();
+    };
+    if engine.install.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": format!("引擎 {} 没有配置安装来源，请手动安装", engine.name),
+                "code": "install_unsupported"
+            })),
+        )
+            .into_response();
+    }
+    if engine.install.as_ref().and_then(|s| s.resolve()).is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": format!(
+                    "当前平台（{}）暂不支持一键安装 {}，请手动安装",
+                    crate::types::platform_key(),
+                    engine.name
+                ),
+                "code": "install_unsupported"
+            })),
+        )
+            .into_response();
+    }
+    if state.installs.is_running(&id) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "error": "该引擎正在安装中", "code": "install_running" })),
+        )
+            .into_response();
+    }
+    let force = body.map(|b| b.0.force).unwrap_or(false);
+    let installs = state.installs.clone();
+    let engine_id = engine.id.clone();
+    let engine_name = engine.name.clone();
+    // 下载可能很大，放后台跑，前端靠 SSE / 轮询看进度。
+    tokio::spawn(async move {
+        match installs.install(engine, force).await {
+            Ok(info) => tracing::info!(target: "engine", "引擎 {engine_name} 安装完成：{}", info.version),
+            Err(err) => tracing::warn!(target: "engine", "引擎 {engine_name} 安装失败：{err}"),
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "ok": true, "engine_id": engine_id, "started": true })),
+    )
+        .into_response()
 }
 
 async fn load_model(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {

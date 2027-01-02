@@ -46,12 +46,14 @@ impl Server {
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
             .context("初始化 HTTP 客户端失败")?;
+        let installs = crate::engineinstall::InstallManager::new(dir.clone());
         let state = Arc::new(AppState {
             scheduler,
             config_dir: dir,
             started_at: SystemTime::now(),
             api_port: local_addr.port(),
             client,
+            installs,
         });
         Ok(Self {
             state,

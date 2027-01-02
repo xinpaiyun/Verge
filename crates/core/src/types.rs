@@ -96,6 +96,141 @@ where
     Ok(out)
 }
 
+/// 引擎安装包的格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveFormat {
+    /// zip 压缩包。
+    #[default]
+    Zip,
+    /// 单个可执行文件，直接下载不做解压。
+    Raw,
+}
+
+/// 某个平台上的安装来源。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PlatformInstall {
+    /// GitHub 仓库，形如 "Niko1221/Strata"。
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// Release 标签，形如 "v0.2.49"。
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// 归档文件名，可用 {tag} / {version} 占位。
+    #[serde(default)]
+    pub asset: Option<String>,
+    /// 直接下载地址；填了就优先于 repo/tag/asset。
+    #[serde(default)]
+    pub url: Option<String>,
+    /// 归档的 SHA256（小写十六进制）；留空表示不做校验。
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// 归档大小（字节），仅用于展示预估体积。
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+/// 引擎的安装来源（config/engines/*.toml 里的 [install] 段）。
+///
+/// 控制台据此在「引擎」页给出「安装」按钮：下载归档 → 校验 SHA256 →
+/// 解压到 <配置目录>/managed/<引擎 id>/ → 写入安装记录。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct InstallSpec {
+    /// 版本号，用于展示和判断是否已是最新。
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 主程序在归档内的相对路径，如 "bin/tela.exe"。留空则按引擎 command 猜。
+    #[serde(default)]
+    pub binary: Option<String>,
+    /// 归档格式，默认 zip。
+    #[serde(default)]
+    pub format: ArchiveFormat,
+    /// 安装说明，鼠标悬停展示。
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// 各平台的安装来源，键形如 "windows-x86_64" / "linux-x86_64" / "macos-arm64"。
+    #[serde(default)]
+    pub platforms: BTreeMap<String, PlatformInstall>,
+}
+
+/// 把安装来源解析成当前平台可执行的一套参数。
+#[derive(Debug, Clone)]
+pub struct ResolvedInstall {
+    pub url: String,
+    pub version: String,
+    pub sha256: Option<String>,
+    pub size: Option<u64>,
+    pub binary: Option<String>,
+    pub format: ArchiveFormat,
+    pub notes: Option<String>,
+}
+
+/// 当前平台标识（如 "windows-x86_64"）。
+pub fn platform_key() -> String {
+    let os = std::env::consts::OS;
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        other => other,
+    };
+    format!("{os}-{arch}")
+}
+
+impl InstallSpec {
+    /// 解析当前平台的安装来源；本平台没有配置时返回 None。
+    pub fn resolve(&self) -> Option<ResolvedInstall> {
+        let os = std::env::consts::OS;
+        let plat = self
+            .platforms
+            .get(&platform_key())
+            .or_else(|| self.platforms.get(os))?;
+        let url = match plat.url.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            Some(url) => url.to_string(),
+            None => {
+                let repo = plat.repo.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty())?;
+                let asset = plat.asset.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty())?;
+                let tag = plat
+                    .tag
+                    .as_ref()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("latest");
+                let version = self.version.as_deref().unwrap_or_default();
+                let asset = asset.replace("{tag}", tag).replace("{version}", version);
+                format!(
+                    "https://github.com/{}/releases/download/{}/{}",
+                    repo.trim_end_matches('/'),
+                    tag,
+                    asset
+                )
+            }
+        };
+        Some(ResolvedInstall {
+            url,
+            version: self
+                .version
+                .as_ref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    plat.tag
+                        .as_ref()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_default(),
+            sha256: plat.sha256.clone(),
+            size: plat.size,
+            binary: self.binary.clone(),
+            format: self.format,
+            notes: self.notes.clone(),
+        })
+    }
+}
+
 /// 一个推理引擎的声明（config/engines/*.toml）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineSpec {
@@ -107,7 +242,7 @@ pub struct EngineSpec {
     pub capabilities: Vec<Capability>,
     #[serde(default)]
     pub protocol: Protocol,
-    /// 可执行文件，写命令名（走 PATH）或完整路径（支持 ~）。
+    /// 可执行文件，写命令名（走 PATH 或 Verge 托管目录）或完整路径（支持 ~）。
     pub command: String,
     /// 启动参数模板，支持占位符 {host} {port} {model_path} {model_dir} {model_id} {model_name} {param.xxx}。
     #[serde(default)]
@@ -135,6 +270,9 @@ pub struct EngineSpec {
     pub shared: bool,
     #[serde(default)]
     pub docs_url: Option<String>,
+    /// 一键安装来源；留空表示该引擎不支持在控制台里安装。
+    #[serde(default)]
+    pub install: Option<InstallSpec>,
 }
 
 /// 一个模型条目（config/models.toml 的 [[models]]）。

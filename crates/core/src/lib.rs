@@ -1,6 +1,7 @@
 pub mod api;
 pub mod config;
 pub mod engine;
+pub mod engineinstall;
 pub mod gpulock;
 pub mod instance;
 pub mod logbuf;
