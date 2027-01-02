@@ -276,6 +276,7 @@ fn sched_status(err: &SchedulerError) -> (StatusCode, &'static str) {
         SchedulerError::StartFailed(_) => (StatusCode::BAD_GATEWAY, "engine_start_failed"),
         SchedulerError::Busy(_) => (StatusCode::SERVICE_UNAVAILABLE, "engine_busy"),
         SchedulerError::Cancelled(_) => (StatusCode::SERVICE_UNAVAILABLE, "request_cancelled"),
+        SchedulerError::GpuBusy(_) => (StatusCode::SERVICE_UNAVAILABLE, "gpu_busy"),
         SchedulerError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
     }
 }

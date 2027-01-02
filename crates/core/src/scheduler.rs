@@ -21,6 +21,7 @@ pub enum SchedulerError {
     StartFailed(String),
     Busy(String),
     Cancelled(String),
+    GpuBusy(String),
     Internal(String),
 }
 
@@ -34,6 +35,7 @@ impl fmt::Display for SchedulerError {
             SchedulerError::StartFailed(m) => write!(f, "引擎启动失败：{m}"),
             SchedulerError::Busy(m) => write!(f, "{m}"),
             SchedulerError::Cancelled(m) => write!(f, "{m}"),
+            SchedulerError::GpuBusy(m) => write!(f, "{m}"),
             SchedulerError::Internal(m) => write!(f, "内部错误：{m}"),
         }
     }
@@ -98,6 +100,16 @@ pub struct Lease {
     pub engine_model: Option<String>,
 }
 
+impl fmt::Debug for Lease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lease")
+            .field("model_id", &self.model_id)
+            .field("engine_id", &self.engine_id)
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
 struct RuntimeState {
     running: Option<RunningInstance>,
     last_logs: Option<(String, Arc<LogBuffer>)>,
@@ -160,6 +172,8 @@ struct Inner {
     events: broadcast::Sender<SchedulerEvent>,
     /// 状态变化信号：唤醒正在等待的请求。
     changed: Notify,
+    /// 跨进程 GPU 锁：防止同一台机器上多个 Verge 实例同时占用显存。
+    gpu: std::sync::Mutex<crate::gpulock::GpuLock>,
 }
 
 /// 等待者登记的守卫：无论正常返回、显式取消还是客户端断开，都会把等待者从队列里摘掉。
@@ -203,10 +217,19 @@ pub struct Scheduler {
     inner: Arc<Inner>,
 }
 
+impl Clone for Scheduler {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
 impl Scheduler {
     pub async fn new(config_dir: PathBuf) -> anyhow::Result<Self> {
         let catalog = load_catalog(&config_dir)?;
         let (events, _) = broadcast::channel(128);
+        let gpu = crate::gpulock::GpuLock::new(&config_dir);
         let inner = Arc::new(Inner {
             catalog: RwLock::new(catalog),
             state: Arc::new(RwLock::new(RuntimeState {
@@ -219,6 +242,7 @@ impl Scheduler {
             next_waiter_id: AtomicU64::new(1),
             events,
             changed: Notify::new(),
+            gpu: std::sync::Mutex::new(gpu),
         });
         let scheduler = Self { inner };
         scheduler.spawn_reaper();
@@ -236,6 +260,22 @@ impl Scheduler {
     /// 订阅调度状态变化。
     pub fn subscribe(&self) -> broadcast::Receiver<SchedulerEvent> {
         self.inner.events.subscribe()
+    }
+
+    /// 抢占跨进程 GPU 锁。别的实例正在用 GPU 时返回 GpuBusy。
+    fn lock_gpu(&self) -> Result<(), SchedulerError> {
+        let mut gpu = self.inner.gpu.lock().map_err(|_| {
+            SchedulerError::Internal("GPU 锁状态异常".to_string())
+        })?;
+        gpu.try_acquire()
+            .map_err(SchedulerError::GpuBusy)
+    }
+
+    /// 释放 GPU 锁（没有引擎在跑时调用）。
+    fn unlock_gpu(&self) {
+        if let Ok(mut gpu) = self.inner.gpu.lock() {
+            gpu.release();
+        }
     }
 
     fn set_loading(&self, model_id: Option<&str>) {
@@ -261,6 +301,10 @@ impl Scheduler {
             let mut tick = tokio::time::interval(Duration::from_secs(2));
             loop {
                 tick.tick().await;
+                // 心跳：告诉别的实例「GPU 锁还热着」，避免它们把锁当成残留接管
+                if let Ok(mut gpu) = inner.gpu.lock() {
+                    gpu.heartbeat();
+                }
                 reap_once(&inner).await;
             }
         });
@@ -467,6 +511,8 @@ impl Scheduler {
             }
 
             precheck(&catalog, &model, &engine).map_err(map_start_err)?;
+            // 抢占跨进程 GPU 锁：别的 Verge 实例正在用 GPU 时直接拒绝，不跟它抢显存。
+            self.lock_gpu()?;
             if let Some(old) = w.running.take() {
                 tracing::info!(target: "scheduler", "切换模型：停止 {}，释放 GPU", old.model_id);
                 let logs = old.logs.clone();
@@ -483,6 +529,8 @@ impl Scheduler {
                 res = start_instance(&catalog, &model, &engine) => res,
                 _ = waiter.cancel.notified() => {
                     self.set_loading(None);
+                    // 启动被取消，没有引擎在跑，把 GPU 锁还回去
+                    self.unlock_gpu();
                     return Err(SchedulerError::Cancelled(format!(
                         "请求已取消：{}",
                         model.name
@@ -490,7 +538,13 @@ impl Scheduler {
                 }
             };
             self.set_loading(None);
-            let inst = started.map_err(map_start_err)?;
+            let inst = match started {
+                Ok(inst) => inst,
+                Err(err) => {
+                    self.unlock_gpu();
+                    return Err(map_start_err(err));
+                }
+            };
             let base_url = inst.base_url.clone();
             tracing::info!(target: "scheduler", "模型 {} 已就绪：{}", model.id, base_url);
             w.running = Some(inst);
@@ -534,10 +588,18 @@ impl Scheduler {
             old.stop().await;
             w.last_logs = Some((old_model, logs));
         }
+        // 手动加载同样要占 GPU，别的实例在用就直接拒绝
+        self.lock_gpu()?;
         self.set_loading(Some(&model.id));
         let started = start_instance(&catalog, &model, &engine).await;
         self.set_loading(None);
-        let inst = started.map_err(map_start_err)?;
+        let inst = match started {
+            Ok(inst) => inst,
+            Err(err) => {
+                self.unlock_gpu();
+                return Err(map_start_err(err));
+            }
+        };
         let info = running_info_from(&inst, &catalog);
         tracing::info!(target: "scheduler", "模型 {} 已就绪：{}", model.id, inst.base_url);
         w.running = Some(inst);
@@ -560,6 +622,7 @@ impl Scheduler {
                 w.last_logs = Some((old_model, logs));
             }
             drop(w);
+            self.unlock_gpu();
             self.publish_running().await;
             return Ok(true);
         }
@@ -577,6 +640,8 @@ impl Scheduler {
                 w.last_logs = Some((old_model, logs));
             }
             drop(w);
+            // 没有引擎在跑了，把 GPU 锁还回去
+            self.unlock_gpu();
             self.publish_running().await;
             return true;
         }
@@ -591,6 +656,7 @@ impl Scheduler {
             old.stop().await;
             w.last_logs = Some((old_model, logs));
         }
+        self.unlock_gpu();
     }
 
     pub async fn running_info(&self) -> Option<RunningInfo> {
@@ -701,6 +767,10 @@ async fn reap_once(inner: &Arc<Inner>) {
             let old_model = old.model_id.clone();
             old.stop().await;
             w.last_logs = Some((old_model, logs));
+            // GPU 空出来了，把跨进程锁还回去
+            if let Ok(mut gpu) = inner.gpu.lock() {
+                gpu.release();
+            }
         }
     }
 }

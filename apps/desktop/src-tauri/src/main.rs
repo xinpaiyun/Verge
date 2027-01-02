@@ -34,9 +34,15 @@ fn main() {
         };
         rt.block_on(async move {
             let dir = default_config_dir();
-            let port = verge_core::config::load_catalog(&dir)
-                .map(|c| c.settings.api_port)
-                .unwrap_or(11435);
+            // 端口优先级：models.toml 里显式配置的 > 实例默认值
+            // （开发实例 11435，安装实例 11436）
+            let instance = verge_core::instance::detect();
+            let port = verge_core::instance::resolve_api_port(
+                verge_core::config::load_catalog(&dir)
+                    .ok()
+                    .map(|c| c.settings.api_port),
+                instance,
+            );
             let server = match Server::bind(Some(dir), "127.0.0.1", port).await {
                 Ok(s) => s,
                 Err(e) => {

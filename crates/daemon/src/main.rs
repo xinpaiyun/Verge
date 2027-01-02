@@ -62,10 +62,16 @@ fn main() {
 
     rt.block_on(async move {
         let dir = config_dir.unwrap_or_else(default_config_dir);
+        // 端口优先级：命令行 --port > models.toml 里显式配置的 > 实例默认值
+        // （开发实例 11435，安装实例 11436，避免和另一个实例撞端口）
+        let instance = verge_core::instance::detect();
         let port = port.unwrap_or_else(|| {
-            verge_core::config::load_catalog(&dir)
-                .map(|c| c.settings.api_port)
-                .unwrap_or(11435)
+            verge_core::instance::resolve_api_port(
+                verge_core::config::load_catalog(&dir)
+                    .ok()
+                    .map(|c| c.settings.api_port),
+                instance,
+            )
         });
         let server = match Server::bind(Some(dir.clone()), &host, port).await {
             Ok(s) => s,
