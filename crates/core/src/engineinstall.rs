@@ -22,14 +22,31 @@ const MARKER_FILE: &str = "verge-engine.json";
 /// 托管目录名（相对于配置目录）。
 const MANAGED_DIR: &str = "managed";
 
-/// 托管目录的根路径。
+/// 托管目录的根路径（默认安装位置）。
 pub fn managed_root(config_dir: &Path) -> PathBuf {
     config_dir.join(MANAGED_DIR)
 }
 
-/// 某个引擎的托管目录。
-pub fn engine_dir(config_dir: &Path, engine_id: &str) -> PathBuf {
-    managed_root(config_dir).join(engine_id)
+/// 某个引擎的安装目录。
+pub fn engine_dir(install_root: &Path, engine_id: &str) -> PathBuf {
+    install_root.join(engine_id)
+}
+
+/// 目录占用的磁盘字节数（递归统计文件大小）。
+pub fn dir_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            total += dir_size(&entry.path());
+        } else {
+            total += meta.len();
+        }
+    }
+    total
 }
 
 /// 一次安装的落地记录。
@@ -126,8 +143,8 @@ pub struct InstallEvent {
 }
 
 /// 读取某个引擎的安装记录。
-pub fn read_installed(config_dir: &Path, engine: &EngineSpec) -> Option<InstalledEngine> {
-    let marker = engine_dir(config_dir, &engine.id).join(MARKER_FILE);
+pub fn read_installed(install_root: &Path, engine: &EngineSpec) -> Option<InstalledEngine> {
+    let marker = engine_dir(install_root, &engine.id).join(MARKER_FILE);
     let text = std::fs::read_to_string(marker).ok()?;
     let mut info: InstalledEngine = serde_json::from_str(&text).ok()?;
     info.engine_id = engine.id.clone();
@@ -150,9 +167,9 @@ fn candidate_names(command: &str) -> Vec<String> {
     names
 }
 
-/// 解析引擎可执行文件：先找 Verge 托管目录，再退回 PATH。
-pub fn resolve_binary(config_dir: &Path, engine: &EngineSpec) -> Option<PathBuf> {
-    let dir = engine_dir(config_dir, &engine.id);
+/// 解析引擎可执行文件：先找 Verge 的安装目录，再退回 PATH。
+pub fn resolve_binary(install_root: &Path, engine: &EngineSpec) -> Option<PathBuf> {
+    let dir = engine_dir(install_root, &engine.id);
     if let Some(rel) = engine.install.as_ref().and_then(|s| s.binary.as_ref()) {
         let rel = rel.trim().replace('\\', "/");
         if !rel.is_empty() {
@@ -171,9 +188,9 @@ pub fn resolve_binary(config_dir: &Path, engine: &EngineSpec) -> Option<PathBuf>
     find_command(&engine.command)
 }
 
-/// 引擎是否可用：托管目录里有可执行文件，或者 PATH 里能找到。
-pub fn engine_available(config_dir: &Path, engine: &EngineSpec) -> bool {
-    resolve_binary(config_dir, engine).is_some()
+/// 引擎是否可用：安装目录里有可执行文件，或者 PATH 里能找到。
+pub fn engine_available(install_root: &Path, engine: &EngineSpec) -> bool {
+    resolve_binary(install_root, engine).is_some()
 }
 
 /// 引擎安装管理器：负责状态记录、进度推送和实际的安装流程。
@@ -235,10 +252,12 @@ impl InstallManager {
     }
 
     /// 执行安装。force 为 true 时即使版本相同也重新下载。
+    /// install_root 是引擎的安装根目录（可由用户指定到别的磁盘）。
     pub async fn install(
         self: &Arc<Self>,
         engine: EngineSpec,
         force: bool,
+        install_root: &Path,
     ) -> Result<InstalledEngine, String> {
         let spec = engine
             .install
@@ -252,7 +271,7 @@ impl InstallManager {
                 return Err(format!("{} 正在安装中，请稍候", engine.name));
             }
         }
-        let result = self.install_inner(&engine, &spec, force).await;
+        let result = self.install_inner(&engine, &spec, force, install_root).await;
         self.running.lock().unwrap().remove(&engine_id);
         match result {
             Ok(info) => {
@@ -275,6 +294,7 @@ impl InstallManager {
         engine: &EngineSpec,
         spec: &InstallSpec,
         force: bool,
+        install_root: &Path,
     ) -> Result<InstalledEngine, String> {
         let engine_id = engine.id.clone();
         let resolved = spec.resolve().ok_or_else(|| {
@@ -288,9 +308,9 @@ impl InstallManager {
 
         // 已经是目标版本且可执行文件在位，就不用重复下载。
         if !force {
-            if let Some(info) = read_installed(&self.config_dir, engine) {
+            if let Some(info) = read_installed(install_root, engine) {
                 if info.version == version && !version.is_empty() {
-                    let dir = engine_dir(&self.config_dir, &engine_id);
+                    let dir = engine_dir(install_root, &engine_id);
                     if dir.join(&info.binary).is_file() {
                         return Ok(info);
                     }
@@ -298,7 +318,7 @@ impl InstallManager {
             }
         }
 
-        let root = managed_root(&self.config_dir);
+        let root = install_root.to_path_buf();
         std::fs::create_dir_all(&root).map_err(|e| format!("创建引擎目录失败：{e}"))?;
         let tmp = root.join(format!(".{engine_id}.download"));
         let _ = std::fs::remove_file(&tmp);
@@ -340,8 +360,8 @@ impl InstallManager {
             )
         })?;
 
-        // 把真正的安装根搬到 managed/<id>，旧的先挪走再替换。
-        let target = engine_dir(&self.config_dir, &engine_id);
+        // 把真正的安装根搬到 <安装目录>/<引擎 id>，旧的先挪走再替换。
+        let target = engine_dir(install_root, &engine_id);
         let backup = root.join(format!(".{engine_id}.old"));
         let _ = std::fs::remove_dir_all(&backup);
         if target.exists() {
@@ -848,7 +868,7 @@ mod tests {
 
         let manager = InstallManager::new(dir.clone());
         let engine = spec_for(&url, &sha);
-        let info = manager.install(engine.clone(), false).await.expect("安装失败");
+        let info = manager.install(engine.clone(), false, &dir).await.expect("安装失败");
 
         assert_eq!(info.version, "1.0.0");
         assert_eq!(info.binary, "bin/strata.cmd");
@@ -862,7 +882,7 @@ mod tests {
         assert!(matches!(manager.state("demo"), InstallState::Done));
 
         // 同版本再装一次应当直接复用，不重新下载。
-        let again = manager.install(engine.clone(), false).await.expect("重复安装失败");
+        let again = manager.install(engine.clone(), false, &dir).await.expect("重复安装失败");
         assert_eq!(again.binary, info.binary);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -879,7 +899,7 @@ mod tests {
 
         let manager = InstallManager::new(dir.clone());
         let engine = spec_for(&url, &"00".repeat(32));
-        let err = manager.install(engine.clone(), false).await.expect_err("应当失败");
+        let err = manager.install(engine.clone(), false, &dir).await.expect_err("应当失败");
         assert!(err.contains("校验失败"), "实际错误：{err}");
         assert!(!engine_dir(&dir, "demo").join("bin/strata.cmd").exists());
         assert!(matches!(manager.state("demo"), InstallState::Failed { .. }));

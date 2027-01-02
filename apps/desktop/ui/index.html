@@ -72,6 +72,19 @@
       </section>
 
       <section class="panel hidden" id="panel-engines">
+        <div class="card install-dir-card">
+          <div class="install-dir-row">
+            <div class="install-dir-label">
+              <span class="eyebrow">引擎安装目录</span>
+              <span class="stat-sub">安装包下载、解压后的引擎都放在这里，可以改到别的磁盘；改目录只影响之后新装的引擎，已经装好的不会自动搬走。</span>
+            </div>
+            <div class="install-dir-controls">
+              <input id="install-dir-input" class="text-input" spellcheck="false" autocomplete="off" placeholder="留空则用配置目录下的 managed" />
+              <button class="btn small" id="btn-install-dir-save">保存</button>
+            </div>
+          </div>
+          <div class="stat-sub" id="install-dir-usage"></div>
+        </div>
         <div class="grid" id="engines-grid"></div>
       </section>
 

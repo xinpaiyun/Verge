@@ -153,7 +153,7 @@ fn build_ctx(
         model_name: model.name.clone(),
         model_path,
         model_dir,
-        install_dir: crate::engineinstall::engine_dir(&catalog.config_dir, &engine.id)
+        install_dir: crate::engineinstall::engine_dir(&catalog.install_root, &engine.id)
             .display()
             .to_string(),
         params,

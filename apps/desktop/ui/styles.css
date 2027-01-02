@@ -682,6 +682,58 @@ body {
   flex-shrink: 0;
 }
 
+/* ---------- 引擎安装目录 ---------- */
+.install-dir-card {
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.install-dir-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.install-dir-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+}
+
+.install-dir-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 320px;
+  justify-content: flex-end;
+}
+
+.text-input {
+  flex: 1 1 auto;
+  min-width: 220px;
+  max-width: 520px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.text-input:focus {
+  border-color: var(--accent);
+}
+
+#install-dir-usage {
+  margin-top: 8px;
+  font-family: var(--mono);
+}
+
 /* ---------- 引擎安装进度 ---------- */
 .install-progress {
   display: flex;

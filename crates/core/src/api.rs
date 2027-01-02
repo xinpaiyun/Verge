@@ -47,6 +47,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/models/{id}/unload", post(unload_model))
         .route("/api/engines/{id}/stop", post(stop_engine))
         .route("/api/engines/{id}/install", post(install_engine))
+        .route("/api/settings", post(api_settings))
         .route("/api/logs", get(api_logs))
         .route("/api/reload", post(reload_config))
         .route("/api/queue", get(api_queue))
@@ -285,6 +286,8 @@ struct InstallView {
     source: Option<String>,
     /// 归档大小（字节）。
     size: Option<u64>,
+    /// 这个引擎在磁盘上实际占用的字节数。
+    disk_bytes: u64,
     /// 安装说明。
     notes: Option<String>,
     /// 当前阶段：idle / downloading / verifying / extracting / done / failed。
@@ -299,9 +302,13 @@ struct InstallView {
     running: bool,
 }
 
-fn build_install_view(state: &AppState, engine: &EngineSpec) -> Option<InstallView> {
+fn build_install_view(
+    state: &AppState,
+    catalog: &crate::config::Catalog,
+    engine: &EngineSpec,
+) -> Option<InstallView> {
     let spec = engine.install.as_ref()?;
-    let installed = read_installed(&state.config_dir, engine);
+    let installed = read_installed(&catalog.install_root, engine);
     let st: InstallState = state.installs.state(&engine.id);
     let resolved = spec.resolve();
     Some(InstallView {
@@ -310,10 +317,14 @@ fn build_install_view(state: &AppState, engine: &EngineSpec) -> Option<InstallVi
         installed_version: installed.as_ref().map(|i| i.version.clone()),
         installed_at: installed.as_ref().map(|i| i.installed_at.clone()),
         path: installed.as_ref().map(|_| {
-            crate::engineinstall::engine_dir(&state.config_dir, &engine.id)
+            crate::engineinstall::engine_dir(&catalog.install_root, &engine.id)
                 .display()
                 .to_string()
         }),
+        disk_bytes: crate::engineinstall::dir_size(&crate::engineinstall::engine_dir(
+            &catalog.install_root,
+            &engine.id,
+        )),
         target_version: resolved.as_ref().map(|r| r.version.clone()),
         source: resolved.as_ref().map(|r| r.url.clone()),
         size: resolved.as_ref().and_then(|r| r.size),
@@ -337,10 +348,92 @@ async fn api_engines(State(state): State<Arc<AppState>>) -> Json<serde_json::Val
             available: catalog.engine_available(e),
             resolved_command: catalog.resolve_command(e).map(|p| p.display().to_string()),
             running: running.as_ref().map(|r| r.engine_id == e.id).unwrap_or(false),
-            install: build_install_view(&state, e),
+            install: build_install_view(&state, &catalog, e),
         })
         .collect();
-    Json(json!({ "engines": engines }))
+    let install_root = catalog.install_root.display().to_string();
+    let install_dir = catalog
+        .settings
+        .install_dir
+        .clone()
+        .unwrap_or_default();
+    let total_disk_bytes = crate::engineinstall::dir_size(&catalog.install_root);
+    Json(json!({
+        "engines": engines,
+        "install_root": install_root,
+        "install_dir": install_dir,
+        "total_disk_bytes": total_disk_bytes,
+    }))
+}
+
+/// 修改全局设置（目前只有引擎安装目录）。
+#[derive(serde::Deserialize, Default)]
+struct SettingsRequest {
+    /// 引擎安装目录；空字符串表示恢复默认（<配置目录>/managed）。
+    #[serde(default)]
+    install_dir: Option<String>,
+}
+
+async fn api_settings(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<SettingsRequest>>,
+) -> Response {
+    let Some(body) = body else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "缺少设置内容", "code": "bad_request" })),
+        )
+            .into_response();
+    };
+    let Some(raw) = body.0.install_dir.as_deref() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "缺少 install_dir", "code": "bad_request" })),
+        )
+            .into_response();
+    };
+    let value = raw.trim();
+    let models_path = state.config_dir.join("models.toml");
+    // 填空等于「用默认目录」，把键删掉比留个空串干净。
+    let write_result = if value.is_empty() {
+        crate::config::remove_settings_field(&models_path, "install_dir")
+    } else {
+        crate::config::update_settings_field(&models_path, "install_dir", value)
+    };
+    if let Err(err) = write_result {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("{err:#}"), "code": "settings_write_failed" })),
+        )
+            .into_response();
+    }
+    // 目录建不出来就直接报错，别等到安装时才失败。
+    let catalog = match state.scheduler.reload().await {
+        Ok(()) => state.scheduler.catalog().await,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": format!("{err:#}"), "code": "reload_failed" })),
+            )
+                .into_response()
+        }
+    };
+    if let Err(err) = std::fs::create_dir_all(&catalog.install_root) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": format!("无法创建安装目录 {}：{err}", catalog.install_root.display()),
+                "code": "install_dir_unusable"
+            })),
+        )
+            .into_response();
+    }
+    Json(json!({
+        "ok": true,
+        "install_root": catalog.install_root.display().to_string(),
+    }))
+    .into_response()
 }
 
 /// 一键安装引擎的请求体。
@@ -399,12 +492,18 @@ async fn install_engine(
     }
     let force = body.map(|b| b.0.force).unwrap_or(false);
     let installs = state.installs.clone();
+    let scheduler = state.scheduler.clone();
+    let install_root = catalog.install_root.clone();
     let engine_id = engine.id.clone();
     let engine_name = engine.name.clone();
     // 下载可能很大，放后台跑，前端靠 SSE / 轮询看进度。
     tokio::spawn(async move {
-        match installs.install(engine, force).await {
-            Ok(info) => tracing::info!(target: "engine", "引擎 {engine_name} 安装完成：{}", info.version),
+        match installs.install(engine, force, &install_root).await {
+            Ok(info) => {
+                tracing::info!(target: "engine", "引擎 {engine_name} 安装完成：{}", info.version);
+                // 装完重新读一次目录，让引擎立刻变成「已安装 / 可用」。
+                let _ = scheduler.reload().await;
+            }
             Err(err) => tracing::warn!(target: "engine", "引擎 {engine_name} 安装失败：{err}"),
         }
     });

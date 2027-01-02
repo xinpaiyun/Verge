@@ -14,6 +14,9 @@ const state = {
   status: null,
   models: [],
   engines: [],
+  installRoot: "",
+  installDir: "",
+  totalDiskBytes: 0,
   filter: "all",
   tab: "models",
   busy: {},
@@ -109,6 +112,9 @@ async function refreshAll() {
     state.status = status;
     state.models = models.models || [];
     state.engines = engines.engines || [];
+    state.installRoot = engines.install_root || "";
+    state.installDir = engines.install_dir || "";
+    state.totalDiskBytes = engines.total_disk_bytes || 0;
     setOnline(true);
     render();
   } catch (err) {
@@ -405,9 +411,36 @@ function engineCard(e) {
 
 function renderEngines() {
   $("count-engines").textContent = state.engines.length;
+  renderInstallDir();
   $("engines-grid").innerHTML = state.engines.length
     ? state.engines.map(engineCard).join("")
     : `<div class="empty">暂无引擎配置</div>`;
+}
+
+/// 安装目录：显示当前路径与占用空间，并允许改到别的磁盘。
+function renderInstallDir() {
+  const input = $("install-dir-input");
+  if (input && document.activeElement !== input) {
+    input.value = state.installDir || "";
+  }
+  const usage = $("install-dir-usage");
+  if (!usage) return;
+  const installed = state.engines.filter((e) => e.install && e.install.installed);
+  const pending = state.engines
+    .filter((e) => e.install && e.install.supported && !e.install.installed)
+    .map((e) => `${e.name} ${formatBytes(e.install.size || 0)}`);
+  const parts = [`当前目录 ${state.installRoot || "—"}`];
+  parts.push(`已占用 ${formatBytes(state.totalDiskBytes)}`);
+  if (installed.length) {
+    parts.push(
+      `已安装 ${installed.length} 个：` +
+        installed.map((e) => `${e.name} ${formatBytes(e.install.disk_bytes || 0)}`).join("、")
+    );
+  }
+  if (pending.length) {
+    parts.push(`待安装（下载体积）：${pending.join("、")}`);
+  }
+  usage.textContent = parts.join(" · ");
 }
 
 async function runAction(btn) {
@@ -543,6 +576,23 @@ function bindEvents() {
     } catch (err) {
       toast(`重载失败：${err.message}`, "error");
     }
+  });
+  $("btn-install-dir-save").addEventListener("click", async () => {
+    const input = $("install-dir-input");
+    const value = (input.value || "").trim();
+    try {
+      const data = await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ install_dir: value }),
+      });
+      toast(`安装目录已改为 ${data.install_root}`, "success");
+      await refreshAll();
+    } catch (err) {
+      toast(`保存失败：${err.message}`, "error");
+    }
+  });
+  $("install-dir-input").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") $("btn-install-dir-save").click();
   });
   $("btn-logs-refresh").addEventListener("click", refreshLogs);
   $("api-chip").addEventListener("click", async () => {

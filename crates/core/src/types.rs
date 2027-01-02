@@ -317,6 +317,10 @@ pub struct Settings {
     pub acquire_timeout_secs: u64,
     #[serde(default = "default_api_port")]
     pub api_port: u16,
+    /// 引擎安装目录：安装包下载到这里、解压后也留在这里。
+    /// 留空表示用 <配置目录>/managed；相对路径按配置目录解析。
+    #[serde(default)]
+    pub install_dir: Option<String>,
 }
 
 impl Default for Settings {
@@ -326,6 +330,7 @@ impl Default for Settings {
             idle_timeout_secs: default_idle_timeout(),
             acquire_timeout_secs: default_acquire_timeout(),
             api_port: default_api_port(),
+            install_dir: None,
         }
     }
 }
