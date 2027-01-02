@@ -546,6 +546,19 @@ function setOfflineNotice() {
   setOnline(false, `无法连接 Verge 服务（${state.apiBase}），已切换为轮询模式`);
 }
 
+function currentTheme() {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try {
+    localStorage.setItem("verge-theme", theme);
+  } catch (_) {
+    // 存不下就只在本次会话里生效
+  }
+}
+
 function switchTab(tab) {
   state.tab = tab;
   document.querySelectorAll(".tab").forEach((el) => el.classList.toggle("active", el.dataset.tab === tab));
@@ -568,6 +581,11 @@ function bindEvents() {
   document.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-action]");
     if (btn) runAction(btn);
+  });
+  $("btn-theme").addEventListener("click", () => {
+    const next = currentTheme() === "dark" ? "light" : "dark";
+    applyTheme(next);
+    $("btn-theme").title = next === "dark" ? "切换到浅色主题" : "切换到深色主题";
   });
   $("btn-reload").addEventListener("click", async () => {
     try {
@@ -609,6 +627,7 @@ function bindEvents() {
 async function boot() {
   state.apiBase = await resolveApiBase();
   $("api-base").textContent = state.apiBase;
+  $("btn-theme").title = currentTheme() === "dark" ? "切换到浅色主题" : "切换到深色主题";
   bindEvents();
   await refreshAll();
   // 归一化一次页签状态，保证默认页签的面板是显示的。

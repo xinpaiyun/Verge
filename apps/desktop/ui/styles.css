@@ -57,7 +57,49 @@
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --dur: 160ms;
 
-  /* 中性色 */
+  /* 颜色 —— 默认浅色，深色在 [data-theme="dark"] 里覆盖 */
+  --bg: #f9faf9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f3;
+  --line: #dfe2e2;
+  --line-soft: #eeeeee;
+  --ink: #191b1d;
+  --ink-soft: #303436;
+  --ink-muted: #646a70;
+
+  /* 强调色（Verge 青绿） */
+  --accent: #0b7d5e;
+  --accent-fill: #0f9d78;
+  --accent-hover: #096b50;
+  --accent-ink: #ffffff;
+  --accent-tint: #e7f7f1;
+  --accent-text: #0b7d5e;
+
+  /* 语义色 */
+  --info: #0f97ff;
+  --info-tint: #e8f4ff;
+  --info-text: #0668c2;
+  --warn: #e39b0b;
+  --warn-tint: #fff6e0;
+  --warn-text: #8a5a00;
+  --danger: #e0283f;
+  --danger-tint: #fdecee;
+  --danger-text: #b01a2e;
+
+  /* 代码块两种主题下都保持深色 */
+  --code-bg: #1b1f23;
+  --code-ink: #e6e9ec;
+
+  /* 阴影 */
+  --sh-card: 0 1px 2px rgb(20 30 35 / 0.05);
+  --sh-bar: 0 1px 3px rgb(20 30 35 / 0.06), 0 6px 24px rgb(20 30 35 / 0.05);
+  --sh-pop: 0 10px 40px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.07);
+
+  color-scheme: light;
+}
+
+/* 深色主题 */
+[data-theme="dark"] {
   --bg: #121415;
   --surface: #1b1d1f;
   --surface-2: #26292b;
@@ -67,14 +109,13 @@
   --ink-soft: #c7cdd3;
   --ink-muted: #a0a6ac;
 
-  /* 强调色（Verge 青绿） */
   --accent: #2fd6a8;
+  --accent-fill: #2fd6a8;
   --accent-hover: #4ee0b8;
   --accent-ink: #052e20;
   --accent-tint: rgba(47, 214, 168, 0.12);
   --accent-text: #4ee0b8;
 
-  /* 语义色 */
   --info: #3aa9ff;
   --info-tint: rgba(58, 169, 255, 0.12);
   --info-text: #7cc4ff;
@@ -85,10 +126,6 @@
   --danger-tint: rgba(255, 90, 110, 0.12);
   --danger-text: #ff8a98;
 
-  --code-bg: #0a0c0e;
-  --code-ink: #e6e9ec;
-
-  /* 阴影 */
   --sh-card: 0 1px 2px rgba(0, 0, 0, 0.4);
   --sh-bar: 0 5px 24px rgb(0 0 0 / 0.18), 0 1px 3px rgb(0 0 0 / 0.14);
   --sh-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.4);
@@ -244,7 +281,7 @@ a {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-fill);
   flex: none;
 }
 
@@ -297,6 +334,40 @@ a {
 .btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* 图标按钮（主题切换） */
+.btn.icon {
+  width: 34px;
+  padding: 0;
+  color: var(--ink-muted);
+}
+
+.btn.icon:hover:not(:disabled) {
+  color: var(--accent-text);
+}
+
+.btn.icon svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
+/* 主题图标：浅色显示月亮（点一下变深色），深色显示太阳 */
+.btn.icon svg.theme-icon-moon {
+  display: block;
+}
+
+.btn.icon svg.theme-icon-sun {
+  display: none;
+}
+
+[data-theme="dark"] .btn.icon svg.theme-icon-moon {
+  display: none;
+}
+
+[data-theme="dark"] .btn.icon svg.theme-icon-sun {
+  display: block;
 }
 
 .btn.primary:disabled {
@@ -475,7 +546,7 @@ a {
 }
 
 #status-badge.running::before {
-  background: var(--accent);
+  background: var(--accent-fill);
 }
 
 #status-badge.loading {
@@ -804,7 +875,7 @@ a {
 }
 
 .dot.running {
-  background: var(--accent);
+  background: var(--accent-fill);
 }
 
 .dot.loading {
@@ -871,17 +942,19 @@ a {
   flex-shrink: 0;
 }
 
+/* 能力标签 —— 颜色按主题自动推导：
+   文字 = 60% 色相 + 40% 正文色，浅色下自动变深、深色下自动变亮 */
 .cap-text {
   color: var(--accent-text);
   background: var(--accent-tint);
 }
 .cap-image {
-  color: #d8b4fe;
-  background: rgba(216, 180, 254, 0.12);
+  color: color-mix(in srgb, #a855f7 60%, var(--ink));
+  background: color-mix(in srgb, #a855f7 16%, var(--surface));
 }
 .cap-video {
-  color: #f9a8d4;
-  background: rgba(249, 168, 212, 0.12);
+  color: color-mix(in srgb, #ec4899 60%, var(--ink));
+  background: color-mix(in srgb, #ec4899 16%, var(--surface));
 }
 .cap-audio {
   color: var(--warn-text);
@@ -892,16 +965,16 @@ a {
   background: var(--info-tint);
 }
 .cap-rerank {
-  color: #a5b4fc;
-  background: rgba(165, 180, 252, 0.12);
+  color: color-mix(in srgb, #6366f1 60%, var(--ink));
+  background: color-mix(in srgb, #6366f1 16%, var(--surface));
 }
 .cap-spatial {
-  color: #fdba74;
-  background: rgba(253, 186, 116, 0.12);
+  color: color-mix(in srgb, #f97316 60%, var(--ink));
+  background: color-mix(in srgb, #f97316 16%, var(--surface));
 }
 .cap-ocr {
-  color: #bef264;
-  background: rgba(190, 242, 100, 0.12);
+  color: color-mix(in srgb, #65a30d 60%, var(--ink));
+  background: color-mix(in srgb, #65a30d 16%, var(--surface));
 }
 
 /* 状态小标签 */
@@ -1054,7 +1127,7 @@ a {
 .install-progress .progress > i {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, var(--accent), var(--info));
+  background: linear-gradient(90deg, var(--accent-fill), var(--info));
   transition: width 200ms var(--ease);
 }
 

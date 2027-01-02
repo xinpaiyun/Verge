@@ -6,6 +6,20 @@
   <title>Verge 临界 · 本地模型控制台</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="alternate icon" href="favicon-32.png" sizes="32x32" />
+  <script>
+    // 主题：默认跟随系统，用户手动切换后记住选择
+    (function () {
+      try {
+        var saved = localStorage.getItem("verge-theme");
+        var theme =
+          saved ||
+          (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.dataset.theme = theme;
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -22,6 +36,15 @@
         <span class="api-label">统一 API</span>
         <code id="api-base">连接中…</code>
         <span class="copy-hint">复制</span>
+      </button>
+      <button class="btn icon" id="btn-theme" title="切换浅色 / 深色主题" aria-label="切换主题">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.2" />
+          <path d="M12 2.5v2.2M12 19.3v2.2M4.7 4.7l1.6 1.6M17.7 17.7l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.7 19.3l1.6-1.6M17.7 6.3l1.6-1.6" />
+        </svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5 8.6 8.6 0 1 0 20.5 14.2z" />
+        </svg>
       </button>
       <button class="btn" id="btn-reload">重载配置</button>
     </div>

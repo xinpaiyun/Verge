@@ -63,6 +63,8 @@ cargo run -p verge-desktop
 ```
 
 桌面端内嵌了一份 API 服务，界面在 `apps/desktop/ui`（原生 HTML/JS，没有前端构建步骤）。
+界面自带浅色 / 深色两套主题：默认跟随系统外观，右上角那个月亮 / 太阳按钮可以手动切换，选择会记在浏览器的 localStorage 里。
+
 想打安装包（NSIS，当前用户安装，中文界面）需要 Tauri CLI：
 
 ```bash
