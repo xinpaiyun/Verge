@@ -64,17 +64,18 @@ body {
 }
 
 .logo {
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
-  font-weight: 800;
-  font-size: 15px;
-  letter-spacing: 0.5px;
-  color: #04211d;
-  background: linear-gradient(135deg, #5eead4, #2dd4bf 55%, #38bdf8);
-  box-shadow: 0 6px 20px rgba(45, 212, 191, 0.28);
+  flex: 0 0 auto;
+}
+
+.logo img {
+  width: 44px;
+  height: 44px;
+  display: block;
+  filter: drop-shadow(0 4px 14px rgba(45, 212, 191, 0.35));
 }
 
 .brand-text h1 {

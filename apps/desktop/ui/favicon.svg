@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Verge">
+  <title>Verge 临界</title>
+  <defs>
+    <linearGradient id="vergeTile" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="512" y2="512">
+    <stop offset="0" stop-color="#172233"/>
+    <stop offset="1" stop-color="#080d14"/>
+  </linearGradient>
+    <linearGradient id="vergeArmL" gradientUnits="userSpaceOnUse" x1="116" y1="76" x2="256" y2="440">
+    <stop offset="0" stop-color="#2dd4bf"/>
+    <stop offset="0.7" stop-color="#2dd4bf"/>
+    <stop offset="1" stop-color="#22d3ee"/>
+  </linearGradient>
+  <linearGradient id="vergeArmR" gradientUnits="userSpaceOnUse" x1="396" y1="76" x2="256" y2="440">
+    <stop offset="0" stop-color="#60a5fa"/>
+    <stop offset="0.7" stop-color="#60a5fa"/>
+    <stop offset="1" stop-color="#22d3ee"/>
+  </linearGradient>
+  <radialGradient id="vergeGlow" gradientUnits="userSpaceOnUse" cx="256" cy="396" r="46">
+    <stop offset="0" stop-color="#22d3ee" stop-opacity="0.5"/>
+    <stop offset="0.4" stop-color="#22d3ee" stop-opacity="0.15"/>
+    <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+  </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="112" ry="112" fill="url(#vergeTile)"/>
+  <rect x="1" y="1" width="510" height="510" rx="111" ry="111" fill="none" stroke="#223042" stroke-width="2"/>
+  <polygon points="116,76 256.6,440 256.6,320 174,76" fill="url(#vergeArmL)"/>
+  <polygon points="396,76 255.4,440 255.4,320 338,76" fill="url(#vergeArmR)"/>
+  <circle cx="256" cy="396" r="46" fill="url(#vergeGlow)"/>
+</svg>
